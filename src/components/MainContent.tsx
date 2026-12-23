@@ -35,8 +35,10 @@ const main: Page[] = ["home", "rooms", "automation", "more"];
 const other: Page[] = ["sensors", "water", "weather", "traffic", "system", "settings"];
 const tabs: Page[] = ["light", "heat", "blinds", "ir"];
 const rooms = ["Все", "Прихожая", "Зал", "Кухня", "Ванная", "Гардероб", "Комната"];
-const initial = localStorage.getItem("home-start") as Page;
-const start = Object.hasOwnProperty.call(routes, initial) ? initial : "home";
+function getStartPage(): Page {
+  const saved = localStorage.getItem("home-start");
+  return saved && Object.prototype.hasOwnProperty.call(routes, saved) ? (saved as Page) : "weather";
+}
 
 interface MainContentProps {
   theme: ThemeId;
@@ -45,7 +47,7 @@ interface MainContentProps {
 }
 
 const MainContent: React.FC<MainContentProps> = ({ theme, setTheme, onOpenNav }) => {
-  const [tab, setTab] = useState<Page>(start);
+  const [tab, setTab] = useState<Page>(getStartPage);
   const [room, setRoom] = useState("Все");
   const [section, setSection] = useState("zigbee");
   const [add, setAdd] = useState(false);
@@ -227,7 +229,7 @@ const MainContent: React.FC<MainContentProps> = ({ theme, setTheme, onOpenNav })
                   Стартовая страница
                   <select
                     className="ml-2 p-2 rounded-lg bg-inset"
-                    defaultValue={localStorage.getItem("home-start") || "home"}
+                    defaultValue={getStartPage()}
                     onChange={(e) => localStorage.setItem("home-start", e.target.value)}
                   >
                     {(Object.keys(routes) as Page[]).map((k) => (
