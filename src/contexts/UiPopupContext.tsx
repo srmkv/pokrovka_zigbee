@@ -61,7 +61,7 @@ export const UiPopupProvider: React.FC<{ children: React.ReactNode }> = ({ child
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 px-4">
           <div className={`w-full max-w-md rounded-2xl border bg-[#16182a] p-6 shadow-2xl ${toneStyle[alertPayload.tone || "warning"]}`}>
             <div className="text-xl font-semibold text-gray-100">{alertPayload.title}</div>
-            <div className="mt-3 text-sm leading-6 text-gray-300">{alertPayload.message}</div>
+            <div className="mt-3 whitespace-pre-line max-h-[50vh] overflow-auto text-sm leading-6 text-gray-300">{alertPayload.message}</div>
             <div className="mt-6 flex justify-end">
               <button
                 type="button"
@@ -79,7 +79,7 @@ export const UiPopupProvider: React.FC<{ children: React.ReactNode }> = ({ child
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 px-4">
           <div className={`w-full max-w-md rounded-2xl border bg-[#16182a] p-6 shadow-2xl ${toneStyle[confirmPayload.tone || "warning"]}`}>
             <div className="text-xl font-semibold text-gray-100">{confirmPayload.title}</div>
-            <div className="mt-3 text-sm leading-6 text-gray-300">{confirmPayload.message}</div>
+            <div className="mt-3 whitespace-pre-line max-h-[50vh] overflow-auto text-sm leading-6 text-gray-300">{confirmPayload.message}</div>
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
                 type="button"

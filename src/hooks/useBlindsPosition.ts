@@ -32,7 +32,7 @@ export function useBlindsPosition(zone: Zone) {
         })
         .finally(() => {
           // опрос каждые 4 секунды
-          timer = window.setTimeout(fetchState, 4000);
+          if (!ignore) timer = window.setTimeout(fetchState, 4000);
         });
     };
 

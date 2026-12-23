@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 
+import { useUiPopup } from "../../contexts/UiPopupContext";
+import type { Run } from "../Dashboard";
 const API_BASE = (process.env.REACT_APP_API_BASE || "/api").replace(/\/$/, "");
 
 type LampVal = "on" | "off" | "skip";
@@ -112,17 +114,40 @@ const ScenarioPanel: React.FC = () => {
     return () => window.clearInterval(timer);
   }, []);
 
-  async function applyScenario(id: string) {
-    setBusyId(id);
+  const {confirm,showAlert}=useUiPopup();
+  const describe=(a:Actions)=>{
+    const lamps=Object.values(a.lamps||{}).filter(x=>x!=="skip").length;
+    return [
+      lamps && "Свет · " + lamps,
+      a.led==="on"?"Включить подсветку":a.led==="off"?"Выключить подсветку":"",
+      Object.values(a.blinds||{}).some(x=>typeof x==="number") && "Жалюзи",
+      Object.values(a.floor||{}).some(x=>x!=="skip") && "Тёплый пол",
+      a.valves==="open"?"Открыть воду":a.valves==="close"?"Перекрыть воду":"",
+      a.ir?.length && "ИК-команды · "+a.ir.length
+    ].filter(Boolean).join(" · ") || "Нет действий";
+  };
+  async function applyScenario(item:ScenarioItem) {
+    if (busyId) return;
+    if (["open","close"].includes(item.actions.valves) && !await confirm({
+      title:item.name, message:describe(item.actions)+" для всех привязанных кранов. Запустить сценарий?",
+      confirmLabel:"Запустить",tone:"warning"
+    })) return;
+    setBusyId(item.id);
     try {
-      await fetch(`${API_BASE}/scenarios/apply`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenarioId: id }),
+      const r=await fetch(`${API_BASE}/scenarios/apply`, {
+        method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({scenarioId:item.id})
       });
+      const data=await r.json();
+      const run:Run=data.run;
+      if (!r.ok || !run) throw Error(data.error || "Результат не получен. Проверьте устройства.");
+      showAlert({title:run.name+" · "+run.result,tone:run.ok?"info":"warning",
+        message:run.steps.map(x=>x.name+" — "+x.detail).join("\n") || "Действия не выбраны"});
       await loadScenarios();
+    } catch {
+      showAlert({title:item.name,tone:"error",message:"Результат запуска неизвестен. Проверьте устройства перед повтором."});
     } finally {
       setBusyId(null);
+      window.dispatchEvent(new Event("sensors-registry-refresh"));
     }
   }
 
@@ -172,7 +197,7 @@ const ScenarioPanel: React.FC = () => {
     });
 
   return (
-    <div className="h-full min-h-0 rounded-xl border border-[#2a2b46] bg-darkblue p-4 shadow-sm flex flex-col overflow-hidden">
+    <div className="rounded-xl border border-[#2a2b46] bg-darkblue p-4 shadow-sm flex flex-col overflow-hidden">
       <div className="mb-3 shrink-0">
         <h3 className="text-lg font-bold text-gray-150">Сценарии</h3>
         <p className="text-xs text-gray-400 mt-1">Быстрые режимы дома. Нажми карточку — применить, ⚙ — настроить.</p>
@@ -191,14 +216,14 @@ const ScenarioPanel: React.FC = () => {
             >
               ⚙
             </button>
-            <button type="button" onClick={() => applyScenario(item.id)} disabled={busyId === item.id} className="block w-full pr-8 text-left">
+            <button type="button" onClick={() => applyScenario(item)} disabled={!!busyId} className="block w-full pr-8 text-left">
               <div className="flex items-center gap-2">
                 <span className="text-lg">{item.icon}</span>
                 <span className="font-semibold text-gray-150">{item.name}</span>
-                {item.active && <span className="text-[10px] uppercase tracking-wide text-blue-300">active</span>}
+                {item.active && <span className="text-[10px] uppercase tracking-wide text-blue-300">последний</span>}
               </div>
-              <div className="mt-1 text-xs text-gray-400">{item.description}</div>
-              <div className="mt-2 text-[11px] text-gray-500">{busyId === item.id ? "Применяю…" : "Нажми для запуска"}</div>
+              <div className="mt-1 text-xs text-gray-400">{describe(item.actions)}</div>
+              <div className="mt-2 text-sm text-ink-muted">{busyId === item.id ? "Ожидаем ответ…" : "Нажми для запуска"}</div>
             </button>
           </div>
         ))}

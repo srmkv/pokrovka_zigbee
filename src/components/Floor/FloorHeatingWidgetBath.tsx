@@ -63,7 +63,7 @@ const FloorHeatingWidgetBath: React.FC = () => {
 
       <div className="w-full flex flex-col items-center mb-3">
         <input
-          type="range"
+          type="range" aria-label="Температура пола в ванной"
           min={MIN_TEMP}
           max={MAX_TEMP}
           step={0.5}

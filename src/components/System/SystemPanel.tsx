@@ -77,7 +77,7 @@ const SystemPanel: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard label="Статус дома" value={summary.overallStatus || "normal"} tone={summary.overallStatus === "critical" ? "bad" : summary.overallStatus === "warning" ? "warn" : "good"} hint={`тревог: ${summary.activeLeaks || 0}`} />
+        <StatCard label="Статус дома" value={summary.overallStatus==="critical"?"Тревога":summary.overallStatus==="warning"?"Внимание":summary.overallStatus==="normal"?"В норме":"Нет данных"} tone={summary.overallStatus === "critical" ? "bad" : summary.overallStatus === "warning" ? "warn" : "good"} hint={`Протечки · ${summary.activeLeaks ?? "—"}  ·  Без данных · ${summary.sensorsUnknown ?? "—"}`} />
         <StatCard label="Устройства online" value={`${summary.onlineDevices || 0}/${summary.totalDevices || 0}`} tone={(summary.offlineDevices || 0) > 0 ? "warn" : "good"} hint={`offline: ${summary.offlineDevices || 0}`} />
         <StatCard label="Uptime NanoPi" value={formatDuration(data.nanopi?.uptimeSeconds)} hint={`backend: ${formatDuration(data.backend?.uptimeSeconds)}`} />
         <StatCard label="Температура CPU" value={data.nanopi?.cpuTempC == null ? "—" : `${data.nanopi.cpuTempC}°C`} tone={data.nanopi?.cpuTempC > 75 ? "warn" : "normal"} hint={data.nanopi?.cpuModel || "CPU"} />

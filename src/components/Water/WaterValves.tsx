@@ -6,6 +6,7 @@ const API_BASE = (process.env.REACT_APP_API_BASE || "/api").replace(/\/$/, "");
 type ZControl = { property?: string; writable?: boolean; valueOn?: unknown; valueOff?: unknown };
 type ZDevice = {
   friendlyName: string;
+  valve?: { online: boolean; position: string | null; at: string | null };
   effectiveStatus?: string;
   availability?: string;
   modelId?: string;
@@ -43,11 +44,13 @@ function stateControlOf(d?: ZDevice): ZControl | undefined {
 
 function valveStatus(d?: ZDevice): { text: string; tone: string } {
   if (!d) return { text: "Не привязан", tone: "bg-[#1b1d31] text-gray-400" };
-  const online = (d.effectiveStatus || d.availability) === "online";
-  const raw = String(d.state?.state ?? "").toLowerCase();
-  if (["on", "open", "opened", "true", "1"].includes(raw)) return { text: "Открыт", tone: "bg-emerald-500/20 text-emerald-200" };
-  if (["off", "close", "closed", "false", "0"].includes(raw)) return { text: "Закрыт", tone: "bg-[#1b1d31] text-gray-300" };
-  return { text: online ? "Нет данных" : "Не в сети", tone: "bg-amber-500/20 text-amber-200" };
+  const position = d.valve?.online ? d.valve.position : null;
+  if (position === "open") return { text: "Открыт · по данным крана", tone: "bg-emerald-500/20 text-emerald-200" };
+  if (position === "closed") return { text: "Закрыт · по данным крана", tone: "text-ink" };
+  return {
+    text: d.valve?.online ? "Положение не подтверждено" : "Нет связи · положение неизвестно",
+    tone: "bg-amber-500/20 text-amber-200",
+  };
 }
 
 function deviceOptionLabel(d: ZDevice): string {
@@ -55,7 +58,7 @@ function deviceOptionLabel(d: ZDevice): string {
 }
 
 const WaterValves: React.FC = () => {
-  const { showAlert } = useUiPopup();
+  const { showAlert, confirm } = useUiPopup();
   const [devices, setDevices] = useState<ZDevice[]>([]);
   const [config, setConfig] = useState<Config>({});
   const [loaded, setLoaded] = useState(false);
@@ -65,38 +68,45 @@ const WaterValves: React.FC = () => {
   async function loadDevices() {
     try {
       const r = await fetch(`${API_BASE}/zigbee/status`, { cache: "no-store" });
-      if (!r.ok) return;
+      if (!r.ok) throw Error();
       const data = await r.json();
       setDevices(Array.isArray(data.devices) ? data.devices : []);
     } catch {
-      /* ignore */
+      setDevices([]);
     }
   }
 
   async function loadConfig() {
     try {
       const r = await fetch(`${API_BASE}/water-valves`, { cache: "no-store" });
+      if (!r.ok) throw Error();
       if (r.ok) {
         const d = await r.json();
-        if (d.config && typeof d.config === "object" && !Array.isArray(d.config)) setConfig(d.config);
+        if (d.config && typeof d.config === "object" && !Array.isArray(d.config)) {
+          setConfig(d.config);
+          setLoaded(true);
+        }
       }
     } catch {
-      /* ignore */
-    } finally {
-      setLoaded(true);
+      setLoaded(false);
+      return;
     }
   }
 
   async function saveConfig(next: Config) {
+    const previous = config;
     setConfig(next);
     try {
-      await fetch(`${API_BASE}/water-valves`, {
+      const r = await fetch(`${API_BASE}/water-valves`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ config: next }),
       });
+      if (!r.ok) throw Error();
+      window.dispatchEvent(new Event("sensors-registry-refresh"));
     } catch {
-      /* ignore */
+      setConfig(previous);
+      showAlert({ tone: "error", title: "Вода", message: "Не удалось сохранить привязку." });
     }
   }
 
@@ -110,21 +120,21 @@ const WaterValves: React.FC = () => {
   const valves = useMemo(() => devices.filter(isControllableValve), [devices]);
   const byName = (fn?: string) => devices.find((d) => d.friendlyName === fn);
 
-  // Первый запуск: авто-привязка первого найденного крана к первой карточке.
-  useEffect(() => {
-    if (loaded && Object.keys(config).length === 0 && valves[0]) {
-      saveConfig({ [SLOTS[0].id]: { friendlyName: valves[0].friendlyName, label: SLOTS[0].defaultLabel } });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, valves.length]);
-
   function updateSlot(id: string, patch: Partial<SlotConfig>) {
     const cur = config[id] || { friendlyName: "", label: "" };
     saveConfig({ ...config, [id]: { ...cur, ...patch } });
   }
 
   async function send(slotId: string, fn: string, open: boolean) {
-    if (!fn) return;
+    if (!fn || busy || !byName(fn)?.valve?.online) return;
+    const slot = SLOTS.find((x) => x.id === slotId)!;
+    const title =
+      (slot.group === "bath" ? "Ванная" : "Гардеробная") + " · " + (config[slotId]?.label || slot.defaultLabel);
+    if (
+      open &&
+      !(await confirm({ title, message: "Открыть подачу воды?", confirmLabel: "Открыть", tone: "warning" }))
+    )
+      return;
     const ctrl = stateControlOf(byName(fn));
     const value = open ? (ctrl?.valueOn ?? "ON") : (ctrl?.valueOff ?? "OFF");
     setBusy(slotId);
@@ -135,10 +145,12 @@ const WaterValves: React.FC = () => {
         body: JSON.stringify({ state: value }),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      await loadDevices();
+      showAlert({ tone: "info", title, message: open ? "Кран сообщил об открытии" : "Кран сообщил о закрытии" });
     } catch {
-      showAlert({ tone: "error", title: "Кран", message: "Не удалось отправить команду крану." });
+      showAlert({ tone: "error", title, message: "Положение не подтверждено. Проверьте кран на месте." });
     } finally {
+      await loadDevices();
+      window.dispatchEvent(new Event("sensors-registry-refresh"));
       setBusy(null);
     }
   }
@@ -147,34 +159,45 @@ const WaterValves: React.FC = () => {
     const cfg = config[slot.id];
     const label = cfg?.label || slot.defaultLabel;
     const dev = byName(cfg?.friendlyName);
-    const status = valveStatus(dev);
+    const status = !loaded
+      ? { text: "Нет данных о привязках", tone: "text-ink" }
+      : !dev && cfg?.friendlyName
+        ? { text: "Нет связи · положение неизвестно", tone: "text-ink" }
+        : valveStatus(dev);
     const bound = !!dev;
     const isEditing = editing === slot.id;
 
     return (
-      <div key={slot.id} className={`flex flex-col gap-3 rounded-2xl border bg-[#181825] p-4 ${slot.temp === "hot" ? "border-red-500/25" : "border-cyan-500/25"}`}>
+      <div
+        key={slot.id}
+        className={`flex flex-col gap-3 rounded-2xl border bg-[#181825] p-4 ${slot.temp === "hot" ? "border-red-500/25" : "border-cyan-500/25"}`}
+      >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-1.5">
               <span aria-hidden="true">{slot.temp === "hot" ? "🔥" : "❄️"}</span>
               <div className="truncate text-base font-bold text-gray-100">{label}</div>
             </div>
-            <div className={`mt-1 inline-flex rounded-full px-3 py-1 text-xs font-semibold ${status.tone}`}>{status.text}</div>
+            <div className={`mt-1 inline-flex rounded-full px-3 py-1 text-xs font-semibold ${status.tone}`}>
+              {status.text}
+            </div>
           </div>
           <button
             type="button"
             onClick={() => setEditing(isEditing ? null : slot.id)}
-            title="Настроить"
+            disabled={!loaded || !!busy}
+            title={"Настроить · " + label}
             className={`shrink-0 rounded-lg border px-2 py-1 text-xs ${isEditing ? "border-blue-500 text-blue-200" : "border-[#2a2b46] text-gray-400 hover:bg-[#1b1d31]"}`}
           >
             ⚙
           </button>
         </div>
 
+        {busy === slot.id && <p role="status">Ждём ответ крана…</p>}
         <div className="flex gap-2">
           <button
             type="button"
-            disabled={!bound || busy === slot.id}
+            disabled={!dev?.valve?.online || !!busy}
             onClick={() => cfg?.friendlyName && send(slot.id, cfg.friendlyName, true)}
             className="flex-1 rounded-xl bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
           >
@@ -182,7 +205,7 @@ const WaterValves: React.FC = () => {
           </button>
           <button
             type="button"
-            disabled={!bound || busy === slot.id}
+            disabled={!dev?.valve?.online || !!busy}
             onClick={() => cfg?.friendlyName && send(slot.id, cfg.friendlyName, false)}
             className="flex-1 rounded-xl border border-[#2a2b46] px-3 py-2 text-sm font-semibold text-gray-200 hover:bg-[#1b1d31] disabled:opacity-50"
           >
@@ -209,11 +232,15 @@ const WaterValves: React.FC = () => {
               >
                 <option value="">— не привязан —</option>
                 {valves.map((v) => (
-                  <option key={v.friendlyName} value={v.friendlyName}>{deviceOptionLabel(v)}</option>
+                  <option key={v.friendlyName} value={v.friendlyName}>
+                    {deviceOptionLabel(v)}
+                  </option>
                 ))}
               </select>
             </label>
-            {!bound && <div className="text-[11px] text-amber-300">Привяжите Zigbee-кран, чтобы управлять.</div>}
+            {!bound && loaded && !cfg?.friendlyName && (
+              <div className="text-[11px] text-amber-300">Привяжите Zigbee-кран, чтобы управлять.</div>
+            )}
           </div>
         )}
       </div>
@@ -226,8 +253,12 @@ const WaterValves: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {GROUPS.map((g) => (
           <div key={g.id} className="rounded-2xl border border-[#2a2b46] bg-[#0f1120] p-3">
-            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-100"><span aria-hidden="true">{g.icon}</span> {g.title}</div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{SLOTS.filter((s) => s.group === g.id).map(renderCard)}</div>
+            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-100">
+              <span aria-hidden="true">{g.icon}</span> {g.title}
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {SLOTS.filter((s) => s.group === g.id).map(renderCard)}
+            </div>
           </div>
         ))}
       </div>

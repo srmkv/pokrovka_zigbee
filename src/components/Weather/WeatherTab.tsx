@@ -104,7 +104,7 @@ const WeatherTab: React.FC = () => {
   }, [next12Hours]);
 
   return (
-    <div className="w-full h-full min-h-0 flex flex-col overflow-hidden">
+    <div className="w-full h-full min-h-0 overflow-auto">
       <div className="w-full mt-1 mb-4 shrink-0">
         {loading && (
           <div className="flex justify-center items-center w-full h-32">Загрузка прогноза…</div>
@@ -135,7 +135,7 @@ const WeatherTab: React.FC = () => {
         )}
       </div>
 
-      <div className="mt-2 min-h-0 flex-1 overflow-auto pr-1">
+      <div className="mt-2 pr-1">
         <div className="grid grid-cols-12 gap-4 auto-rows-[minmax(180px,auto)]">
           <div className="col-span-12 xl:col-span-3 grid grid-cols-1 gap-4 auto-rows-[1fr]">
             <LargeCard className="h-full" title="Ощущается как" num={(now.feelsC ?? now.tempC ?? 0)} desc="°C" />

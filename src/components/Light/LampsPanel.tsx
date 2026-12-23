@@ -114,7 +114,8 @@ function LampTile({
       <button
         onClick={onToggle}
         disabled={busy}
-        aria-pressed={isOn}
+        aria-pressed={known ? isOn : undefined}
+        aria-label={"Свет · "+lamp.name}
         title={lamp.name}
         className="border-0 bg-transparent p-0 leading-none"
         style={{ cursor: busy ? "not-allowed" : "pointer" }}
@@ -134,7 +135,7 @@ function LampTile({
   );
 }
 
-const LampsPanel: React.FC = () => {
+const LampsPanel: React.FC<{room?:string}> = ({room="Все"}) => {
   const { showAlert, confirm } = useUiPopup();
   const [lamps, setLamps] = useState<LightLamp[] | null>(null);
   const [zigbeeDevices, setZigbeeDevices] = useState<ZigbeeDeviceLite[]>([]);
@@ -167,6 +168,7 @@ const LampsPanel: React.FC = () => {
         fetch(apiUrl("/home"), { cache: "no-store" }),
         fetch(apiUrl("/zigbee/status"), { cache: "no-store" }),
       ]);
+      if (!homeR.ok || !zbR.ok) throw Error();
       if (homeR.ok) {
         const home = await homeR.json();
         if (home?.relays && typeof home.relays === "object") setRfRelays(home.relays);
@@ -175,7 +177,7 @@ const LampsPanel: React.FC = () => {
         const zb = await zbR.json();
         if (Array.isArray(zb.devices)) setZigbeeDevices(zb.devices);
       }
-    } catch { /* ignore */ }
+    } catch { setZigbeeDevices([]); setRfRelays({}); }
   }
 
   useEffect(() => {
@@ -198,7 +200,9 @@ const LampsPanel: React.FC = () => {
     const pending = pendingRef.current[lamp.id];
     if (pending && pending.until > Date.now()) return { isOn: pending.value, known: true };
     if (lamp.kind === "zigbee" && lamp.friendlyName) {
-      const value = zigbeeByName.get(lamp.friendlyName)?.state?.state;
+      const device=zigbeeByName.get(lamp.friendlyName);
+      if (device?.effectiveStatus !== "online" || device.state?._stale) return {isOn:false,known:false};
+      const value = device.state?.state;
       if (value == null) return { isOn: false, known: false };
       return { isOn: ["on", "true", "1"].includes(String(value).toLowerCase()), known: true };
     }
@@ -214,7 +218,7 @@ const LampsPanel: React.FC = () => {
     if (busyId) return;
     const next = !lampState(lamp).isOn;
     setBusyId(lamp.id);
-    pendingRef.current[lamp.id] = { value: next, until: Date.now() + 5000 };
+    if (lamp.kind==="rf") pendingRef.current[lamp.id] = { value: next, until: Date.now() + 5000 };
     forceTick((v) => v + 1);
     try {
       if (lamp.kind === "zigbee" && lamp.friendlyName) {
@@ -309,13 +313,14 @@ const LampsPanel: React.FC = () => {
     }
   }
 
+  const visible = lamps?.filter(lamp => room==="Все" || lamp.name.trim().toLowerCase()===room.toLowerCase());
   const inputCls = "rounded-lg border border-line bg-inset px-3 py-2 text-sm text-ink outline-none focus:border-blue-500";
 
   return (
     <div className="rounded-2xl border border-line bg-card p-4">
       <div className="mb-2 flex items-center justify-between gap-3">
         <div className="text-sm font-semibold uppercase tracking-wide text-ink-soft">Освещение</div>
-        {!editing && (
+        {!editing && room==="Все" && (
           <button onClick={startEditing} title="Добавить, переименовать или удалить лампы" className="rounded-lg border border-line px-3 py-1.5 text-xs text-ink-soft hover:bg-panel">
             ⚙ Настроить
           </button>
@@ -370,11 +375,12 @@ const LampsPanel: React.FC = () => {
         </div>
       ) : lamps === null ? (
         <div className="p-2 text-sm text-ink-muted">Загрузка ламп...</div>
-      ) : lamps.length === 0 ? (
-        <div className="rounded-xl border border-line bg-panel p-3 text-sm text-ink-muted">Ламп пока нет — нажмите «Настроить» и добавьте первую.</div>
+      ) : !visible?.length ? (
+        <div className="rounded-xl border border-line bg-panel p-3 text-sm text-ink-muted">Нет ламп с таким названием. Все лампы доступны в разделе «Свет».</div>
       ) : (
         <div className="grid grid-cols-2 items-start gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
-          {lamps.map((lamp) => {
+          {visible.some(l=>l.kind==="rf") && <p className="dash-note col-span-full">Для радиоламп показана последняя настройка без обратной связи.</p>}
+          {visible.map((lamp) => {
             const { isOn, known } = lampState(lamp);
             return <LampTile key={lamp.id} lamp={lamp} isOn={isOn} known={known} busy={busyId === lamp.id} onToggle={() => toggleLamp(lamp)} />;
           })}

@@ -943,11 +943,11 @@ function iconTone(profile: DeviceProfile, state: Record<string, unknown>, online
 }
 
 // Переключатель в стиле Home Assistant
-function ToggleSwitch({ on, busy, onToggle }: { on: boolean; busy: boolean; onToggle: () => void }) {
+function ToggleSwitch({ on, busy, onToggle, label }: { label:string; on: boolean; busy: boolean; onToggle: () => void }) {
   return (
     <button
       type="button"
-      role="switch"
+      role="switch" aria-label={label}
       aria-checked={on}
       disabled={busy}
       onClick={onToggle}
@@ -987,16 +987,17 @@ function PrimaryControl({
   const isOn = ["on", "open", "opened", "true", "1"].includes(valueLower(state.state));
 
   if (profile.kind === "valve") {
+    if (device.effectiveStatus!=="online") return <span className="text-sm text-ink-soft">Нет связи</span>;
     return (
       <div className="flex shrink-0 gap-2">
-        <button disabled={busy} onClick={() => onSend({ state: stateValues.on })} className="rounded-xl bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60">Открыть</button>
+        <button disabled={busy} onClick={() => window.confirm("Открыть подачу воды?") && onSend({ state: stateValues.on })} className="rounded-xl bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60">Открыть</button>
         <button disabled={busy} onClick={() => onSend({ state: stateValues.off })} className="rounded-xl border border-[#2a2b46] px-3 py-2 text-sm font-semibold text-gray-200 hover:bg-[#1b1d31] disabled:opacity-60">Закрыть</button>
       </div>
     );
   }
 
   if (profile.kind === "relay" || profile.kind === "light") {
-    return <ToggleSwitch on={isOn} busy={busy} onToggle={() => onSend({ state: isOn ? stateValues.off : stateValues.on })} />;
+    return <ToggleSwitch label={device.label || profile.title} on={isOn} busy={busy} onToggle={() => onSend({ state: isOn ? stateValues.off : stateValues.on })} />;
   }
 
   if (profile.kind === "cover") {
@@ -1022,7 +1023,7 @@ function PrimaryControl({
 
   if (profile.kind === "generic") {
     const hasStateControl = getDeviceControls(device).some((c) => c.property.toLowerCase() === "state" && c.writable) || "state" in state;
-    if (hasStateControl) return <ToggleSwitch on={isOn} busy={busy} onToggle={() => onSend({ state: isOn ? stateValues.off : stateValues.on })} />;
+    if (hasStateControl) return <ToggleSwitch label={device.label || profile.title} on={isOn} busy={busy} onToggle={() => onSend({ state: isOn ? stateValues.off : stateValues.on })} />;
     return null;
   }
 
@@ -1485,14 +1486,14 @@ function DeviceLinksSection({ devices }: { devices: ZigbeeDevice[] }) {
     }
   }
 
-  const selectCls = "rounded-lg border border-[#2a2b46] bg-[#111322] px-3 py-2 text-sm text-gray-200 outline-none focus:border-blue-500";
+  const selectCls = "min-w-0 max-w-full rounded-lg border border-[#2a2b46] bg-[#111322] px-3 py-2 text-sm text-gray-200 outline-none focus:border-blue-500";
 
   return (
     <div className="rounded-2xl border border-[#2a2b46] bg-[#131522] p-4 shadow-sm">
       <div className="text-lg font-bold text-gray-100">Связки устройств</div>
       <div className="mt-1 text-xs text-gray-400">Когда датчик или кнопка присылает событие (движение, открытие, протечка, нажатие…) — выполнить действие на другом устройстве. Например: движение → включить реле, или нажатие кнопки → открыть/закрыть кран.</div>
 
-      <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-[1fr_1fr_auto_1fr_1fr_auto] md:items-end">
+      <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2 2xl:grid-cols-[1fr_1fr_auto_1fr_1fr_auto] md:items-end">
         <label className="flex flex-col gap-1 text-xs text-gray-500">Когда (источник)
           <select className={selectCls} value={sourceFn} onChange={(e) => setSourceFn(e.target.value)}>
             {sources.length === 0 && <option value="">нет датчиков</option>}
@@ -1504,7 +1505,7 @@ function DeviceLinksSection({ devices }: { devices: ZigbeeDevice[] }) {
             {eventOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </label>
-        <div className="hidden pb-2 text-center text-gray-500 md:block">→</div>
+        <div className="hidden pb-2 text-center text-gray-500 2xl:block">→</div>
         <label className="flex flex-col gap-1 text-xs text-gray-500">Сделать (цель)
           <select className={selectCls} value={targetFn} onChange={(e) => setTargetFn(e.target.value)}>
             {targets.length === 0 && <option value="">нет устройств</option>}
@@ -1615,7 +1616,7 @@ const ZigbeePanel: React.FC = () => {
       setStatus({ ...emptyStatus, ...(data || {}) });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Не удалось получить статус Zigbee";
-      showAlert({ tone: "error", title: "Zigbee", message });
+      setStatus({...emptyStatus,lastError:message}); if (!silent) showAlert({ tone: "error", title: "Zigbee", message });
     } finally {
       if (!silent) setLoading(false);
     }
@@ -1704,7 +1705,9 @@ const ZigbeePanel: React.FC = () => {
 
   return (
     <div className="h-full min-h-0 overflow-auto pr-1 space-y-4">
-      <div className="rounded-2xl border border-[#2a2b46] bg-darkblue p-5 shadow-sm">
+      <details className="dash-card">
+        <summary>Сеть Zigbee · {status.mqttConnected && status.bridgeState==="online" ? `${status.onlineDevices} из ${status.devicesCount} в сети` : "нет связи"} · Настроить</summary>
+        <div className="pt-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="text-2xl font-bold text-gray-100">Zigbee</div>
@@ -1713,7 +1716,7 @@ const ZigbeePanel: React.FC = () => {
           <div className="flex flex-wrap gap-2">
             <span className={`rounded-full px-3 py-1 text-xs font-semibold ${status.mqttConnected ? "bg-emerald-500/20 text-emerald-200" : "bg-red-500/20 text-red-200"}`}>MQTT {status.mqttConnected ? "online" : "offline"}</span>
             <span className={`rounded-full px-3 py-1 text-xs font-semibold ${status.bridgeState === "online" ? "bg-emerald-500/20 text-emerald-200" : "bg-amber-500/20 text-amber-200"}`}>Bridge {status.bridgeState}</span>
-            <span className={`rounded-full px-3 py-1 text-xs font-semibold ${status.permitJoin ? "bg-blue-500/20 text-blue-200" : "bg-[#1b1d31] text-gray-300"}`}>Pairing {status.permitJoin ? "открыт" : "закрыт"}</span>
+            <span className={`rounded-full px-3 py-1 text-xs font-semibold ${status.permitJoin ? "bg-blue-500/20 text-blue-200" : "bg-[#1b1d31] text-gray-300"}`}>Подключение {status.permitJoin ? "открыт" : "закрыт"}</span>
           </div>
         </div>
 
@@ -1722,7 +1725,7 @@ const ZigbeePanel: React.FC = () => {
         <div className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-3">
           <div className="rounded-xl bg-[#181825] p-3"><div className="text-xs text-gray-500">Устройства</div><div className="text-xl font-bold text-gray-100">{status.onlineDevices}/{status.devicesCount}</div></div>
           <div className="rounded-xl bg-[#181825] p-3"><div className="text-xs text-gray-500">MQTT</div><div className="truncate text-sm font-semibold text-gray-200">{status.mqttUrl}</div></div>
-          <div className="rounded-xl bg-[#181825] p-3"><div className="text-xs text-gray-500">Base topic</div><div className="truncate text-sm font-semibold text-gray-200">{status.baseTopic}</div></div>
+          <div className="rounded-xl bg-[#181825] p-3"><div className="text-xs text-gray-500">Базовый топик</div><div className="truncate text-sm font-semibold text-gray-200">{status.baseTopic}</div></div>
           <div className="rounded-xl bg-[#181825] p-3"><div className="text-xs text-gray-500">Последний пакет</div><div className="truncate text-sm font-semibold text-gray-200">{formatDate(status.lastSeenAt)}</div></div>
         </div>
 
@@ -1730,17 +1733,18 @@ const ZigbeePanel: React.FC = () => {
 
         <div className="mt-5 flex flex-wrap gap-2">
           <button disabled={busy || loading} onClick={() => permitJoin(true)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-60">Добавить устройство</button>
-          <button disabled={busy || loading} onClick={() => permitJoin(false)} className="rounded-lg border border-[#2a2b46] px-4 py-2 text-sm text-gray-200 hover:bg-[#1b1d31] disabled:opacity-60">Закрыть pairing</button>
-          <button disabled={busy || loading} onClick={() => bridgeAction("health-check")} className="rounded-lg border border-[#2a2b46] px-4 py-2 text-sm text-gray-200 hover:bg-[#1b1d31] disabled:opacity-60">Health check</button>
+          <button disabled={busy || loading} onClick={() => permitJoin(false)} className="rounded-lg border border-[#2a2b46] px-4 py-2 text-sm text-gray-200 hover:bg-[#1b1d31] disabled:opacity-60">Завершить подключение</button>
+          <button disabled={busy || loading} onClick={() => bridgeAction("health-check")} className="rounded-lg border border-[#2a2b46] px-4 py-2 text-sm text-gray-200 hover:bg-[#1b1d31] disabled:opacity-60">Проверить сеть</button>
           <button disabled={busy || loading} onClick={() => bridgeAction("restart")} className="rounded-lg border border-amber-500/50 px-4 py-2 text-sm text-amber-200 hover:bg-amber-500/10 disabled:opacity-60">Restart bridge</button>
           <button disabled={loading} onClick={() => load()} className="rounded-lg border border-[#2a2b46] px-4 py-2 text-sm text-gray-200 hover:bg-[#1b1d31] disabled:opacity-60">Обновить</button>
           <a href={frontendHref} target="_blank" rel="noreferrer" className="rounded-lg border border-blue-500/50 px-4 py-2 text-sm text-blue-200 hover:bg-blue-500/10">Открыть Zigbee2MQTT</a>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#2a2b46] bg-[#131522] p-3">
+      </details>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-panel p-3">
         <div className="min-w-0">
-          <div className="text-lg font-bold text-gray-100">Zigbee устройства</div>
+          <div className="text-lg font-bold text-gray-100">Устройства Zigbee</div>
           <div className="text-xs text-gray-400">Карточка появляется автоматически: имя, статус и управление. Команды JSON и техника — в расширенном режиме.</div>
         </div>
         <div className="flex flex-wrap items-center gap-3">

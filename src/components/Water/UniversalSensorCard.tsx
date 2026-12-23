@@ -65,7 +65,7 @@ const UniversalSensorCard: React.FC<UniversalSensorCardProps> = ({ sensor, compa
       const resp = await fetch(endpointToUrl(endpoint), { method: "POST", headers: { "Content-Type": "application/json" } });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data?.error || String(resp.status));
-      setMessage("Тревога снята");
+      setMessage("Сброс запрошен. Ожидаем показание датчика.");
       refreshSensorsRegistry();
     } catch (err: any) {
       showAlert({
@@ -122,7 +122,7 @@ const UniversalSensorCard: React.FC<UniversalSensorCardProps> = ({ sensor, compa
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1">
             <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${isLeak ? "bg-red-500/20 text-red-300" : status === "dry" ? "bg-emerald-500/20 text-emerald-300" : "bg-gray-500/20 text-gray-300"}`}>
-              {status}
+              {statusText[status].title}
             </span>
             {maintenanceActive && <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">обслуживание</span>}
           </div>
@@ -153,7 +153,7 @@ const UniversalSensorCard: React.FC<UniversalSensorCardProps> = ({ sensor, compa
 
       <div className="mt-3 w-full space-y-2">
         <div className="flex flex-wrap justify-center gap-2 text-[11px] text-gray-400">
-          <span>{sensor.state?.deviceStatus || "unknown"}</span>
+          <span>{sensor.state?.lastSeenAt ? "Последний ответ · "+new Date(sensor.state.lastSeenAt).toLocaleString("ru-RU") : "Ещё не было показаний"}</span>
           {sensor.ip && <span>IP: {sensor.ip}</span>}
           {sensor.firmwareVersion && <span>FW: {sensor.firmwareVersion}</span>}
         </div>

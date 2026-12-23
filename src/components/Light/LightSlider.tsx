@@ -103,15 +103,15 @@ const LightSlider: React.FC<LightSliderProps> = ({
       {/* Ползунки для R/G/B */}
       <div className="w-full mb-3">
         <label className="block text-xs mb-1 text-red-300">Красный: <b>{r}</b></label>
-        <input type="range" min={0} max={255} value={r}
+        <input type="range" aria-label="Красный" min={0} max={255} value={r}
           onChange={(e) => setR(Number(e.target.value))}
           className="w-full accent-red-500 mb-2" />
         <label className="block text-xs mb-1 text-green-300">Зелёный: <b>{g}</b></label>
-        <input type="range" min={0} max={255} value={g}
+        <input type="range" aria-label="Зелёный" min={0} max={255} value={g}
           onChange={(e) => setG(Number(e.target.value))}
           className="w-full accent-green-500 mb-2" />
         <label className="block text-xs mb-1 text-blue-300">Синий: <b>{b}</b></label>
-        <input type="range" min={0} max={255} value={b}
+        <input type="range" aria-label="Синий" min={0} max={255} value={b}
           onChange={(e) => setB(Number(e.target.value))}
           className="w-full accent-blue-500" />
       </div>
@@ -119,7 +119,7 @@ const LightSlider: React.FC<LightSliderProps> = ({
       {/* Яркость */}
       <div className="w-full mb-3 flex flex-col items-center">
         <label className="block text-sm mb-1">Яркость: <b>{brightness}%</b></label>
-        <input type="range" min={0} max={100} value={brightness}
+        <input type="range" aria-label="Яркость" min={0} max={100} value={brightness}
           onChange={(e) => setBrightness(Number(e.target.value))}
           className="w-full accent-yellow-300" />
       </div>

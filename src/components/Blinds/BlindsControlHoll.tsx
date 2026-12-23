@@ -129,7 +129,7 @@ const BlindsControlHoll: React.FC = () => {
       {/* Ползунок + "Применить" — одна строка */}
       <div className="flex w-full items-center gap-2 mb-2">
         <input
-          type="range"
+          type="range" aria-label="Жалюзи в зале"
           min={0}
           max={100}
           step={1}

@@ -34,16 +34,16 @@ const App = () => {
       {/* Затемнение под мобильным drawer */}
       {navOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm lg:hidden"
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm xl:hidden"
           onClick={() => setNavOpen(false)}
           aria-hidden="true"
         />
       )}
-      {/* Сайдбар: статичный на десктопе (lg+), выезжающий слева на мобильном */}
+      {/* Сайдбар: статичный на десктопе (xl+), выезжающий слева на мобильном */}
       <aside
         className={`app-sidebar fixed inset-y-0 left-0 z-40 w-[86%] max-w-[360px] overflow-y-auto custom-scroll
           transform transition-transform duration-300 ease-out
-          lg:static lg:z-auto lg:w-auto lg:max-w-[430px] lg:min-w-[320px] lg:translate-x-0 lg:transform-none
+          xl:static xl:z-auto xl:w-auto xl:max-w-[430px] xl:min-w-[320px] xl:translate-x-0 xl:transform-none
           h-screen ${navOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"}
           ${theme === "light" ? "bg-[#eef3f8]" : "bg-[#100E1D]"}`}
       >
@@ -52,7 +52,7 @@ const App = () => {
           type="button"
           onClick={() => setNavOpen(false)}
           aria-label="Закрыть"
-          className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/25 text-lg text-gray-100 lg:hidden"
+          className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/25 text-lg text-gray-100 xl:hidden"
         >
           ✕
         </button>

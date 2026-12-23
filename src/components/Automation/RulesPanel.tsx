@@ -58,8 +58,8 @@ const RulesPanel: React.FC = () => {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="font-semibold text-gray-150">{rule.name}</div>
-                <div className="text-xs text-gray-400 mt-1">{rule.description}</div>
-                <div className="text-[11px] text-gray-500 mt-1">priority: {rule.priority}</div>
+                <div className="text-xs text-gray-400 mt-1">{rule.description.replace("critical-уведомление","критическое уведомление").replace("heartbeat","сигнал").replace("warning-уведомление","предупреждение")}</div>
+                <div className="text-[11px] text-gray-500 mt-1">Важность · {rule.priority==="critical"?"Критично":rule.priority==="warning"?"Предупреждение":"Информация"}</div>
               </div>
               <button
                 type="button"
