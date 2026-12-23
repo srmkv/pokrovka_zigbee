@@ -38,6 +38,25 @@ const aqiLabel = (aqi?: number | null) => {
   return "очень плохо";
 };
 
+const weatherGlyphs = {
+  wind: "M3 8h10a3 3 0 1 0-3-3M2 12h17a3 3 0 1 1-3 3M5 16h4a3 3 0 1 1-3 3",
+  humidity: "M12 2C10 5 5 10 5 14a7 7 0 1 0 14 0c0-4-5-9-7-12ZM9 14a3 3 0 0 0 3 3",
+  visibility: "M2 12Q12-2 22 12Q12 26 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  pressure: "M4 19a10 10 0 1 1 16 0M12 4v3M5 7l2 2m12-2-2 2M12 14l3-4M3 14h2m14 0h2M8 20h8",
+};
+
+function metricLabel(text: string, glyph: keyof typeof weatherGlyphs) {
+  return (
+    <>
+      <svg className="weather-glyph hidden" width="26" height="26" aria-hidden="true" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d={weatherGlyphs[glyph]} />
+      </svg>
+      {text}
+    </>
+  );
+}
+
 const WeatherTab: React.FC = () => {
   const { hourly, daily, loading, error } = useOpenMeteo(LAT, LON, 48, 7);
   const air = useOpenMeteoAirQuality(LAT, LON);
@@ -104,7 +123,7 @@ const WeatherTab: React.FC = () => {
   }, [next12Hours]);
 
   return (
-    <div className="w-full h-full min-h-0 overflow-auto">
+    <div className="weather-page w-full h-full min-h-0 overflow-auto">
       <div className="w-full mt-1 mb-4 shrink-0">
         {loading && (
           <div className="flex justify-center items-center w-full h-32">Загрузка прогноза…</div>
@@ -115,7 +134,7 @@ const WeatherTab: React.FC = () => {
           </div>
         )}
         {!loading && !error && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-7 gap-3 w-full">
+          <div aria-label="Прогноз на неделю" role="region" className="weather-days grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-7 gap-3 w-full">
             {(daily ?? []).slice(0, 7).map((d: any, idx: number) => {
               const icon = `/images/${iconByWmo(d.wcode)}`;
               const tMax = d.tMaxC == null ? 0 : Math.round(d.tMaxC);
@@ -136,9 +155,9 @@ const WeatherTab: React.FC = () => {
       </div>
 
       <div className="mt-2 pr-1">
-        <div className="grid grid-cols-12 gap-4 auto-rows-[minmax(180px,auto)]">
-          <div className="col-span-12 xl:col-span-3 grid grid-cols-1 gap-4 auto-rows-[1fr]">
-            <LargeCard className="h-full" title="Ощущается как" num={(now.feelsC ?? now.tempC ?? 0)} desc="°C" />
+        <div className="weather-details grid grid-cols-12 gap-4 auto-rows-[minmax(180px,auto)]">
+          <div className="weather-sun col-span-12 xl:col-span-3 grid grid-cols-1 gap-4 auto-rows-[1fr]">
+            <LargeCard className="weather-feels h-full" title="Ощущается как" num={(now.feelsC ?? now.tempC ?? 0)} desc="°C" />
             <div className="h-full">
               {rise || set ? (
                 <SunProgressCard sunrise={rise} sunset={set} />
@@ -150,17 +169,21 @@ const WeatherTab: React.FC = () => {
             </div>
           </div>
 
-          <div className="col-span-12 xl:col-span-5 grid grid-cols-1 lg:grid-cols-2 gap-4 auto-rows-[1fr]">
-            <LargeCard className="h-full" title="Ветер" num={now.windMs ?? 0} desc="м/с">
+          <div className="weather-metrics col-span-12 xl:col-span-5 grid grid-cols-1 lg:grid-cols-2 gap-4 auto-rows-[1fr]">
+            <LargeCard className="h-full" title={metricLabel("Ветер", "wind")} num={now.windMs ?? 0} desc="м/с">
               <div className="flex justify-between space-x-5 items-center">
                 <div className="bg-gray-500 rounded-full w-[30px] h-[30px] flex justify-center items-center">
                   <i className="fas fa-location-arrow" />
+                  <svg className="weather-bearing hidden" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17"
+                    style={{ transform: `rotate(${now.windDirDeg || 0}deg)` }} fill="currentColor">
+                    <path d="M12 1 21 22 12 17 3 22Z" />
+                  </svg>
                 </div>
                 <p className="text-gray-150 text-sm">{toCardinalRu(now.windDirDeg) || ""}</p>
               </div>
             </LargeCard>
 
-            <LargeCard className="h-full" title="Влажность" num={now.humidity ?? 0} desc="%">
+            <LargeCard className="h-full" title={metricLabel("Влажность", "humidity")} num={now.humidity ?? 0} desc="%">
               <div className="self-stretch text-gray-250 text-xs space-y-1">
                 <div className="flex justify-between space-x-5 items-center px-1">
                   <p>0</p><p>50</p><p>100</p>
@@ -172,23 +195,23 @@ const WeatherTab: React.FC = () => {
               </div>
             </LargeCard>
 
-            <LargeCard className="h-full" title="Видимость" num={visibilityNum ?? 0} desc={visibilityUnit} />
-            <LargeCard className="h-full" title="Давление" num={now.pressureMm ?? 0} desc=" мм" />
+            <LargeCard className="h-full" title={metricLabel("Видимость", "visibility")} num={visibilityNum ?? 0} desc={visibilityUnit} />
+            <LargeCard className="h-full" title={metricLabel("Давление", "pressure")} num={now.pressureMm ?? 0} desc=" мм" />
           </div>
 
-          <div className="col-span-12 xl:col-span-4 grid grid-cols-1 gap-4 auto-rows-[1fr]">
+          <div className="weather-outlook col-span-12 xl:col-span-4 grid grid-cols-1 gap-4 auto-rows-[1fr]">
             <div className="bg-[#22243c] rounded-xl py-5 px-6 h-full flex flex-col">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <div className="text-gray-250 text-sm">Осадки ближайшие 12 часов</div>
-                  <div className="text-gray-400 text-xs mt-1">Новый погодный блок</div>
+                  <div className="weather-kicker text-gray-400 text-xs mt-1">Новый погодный блок</div>
                 </div>
                 <div className="text-right">
                   <div className="text-2xl font-bold text-gray-150">{rainMax}%</div>
                   <div className="text-xs text-gray-400">макс. вероятность</div>
                 </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 mt-2">
+              <div className="weather-hours grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 mt-2">
                 {next12Hours.slice(0, 6).map((point) => (
                   <div key={point.time} className="rounded-lg bg-[#1b1d31] p-2 text-center">
                     <div className="text-[11px] text-gray-400">
@@ -206,14 +229,14 @@ const WeatherTab: React.FC = () => {
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <div className="text-gray-250 text-sm">УФ и качество воздуха</div>
-                  <div className="text-gray-400 text-xs mt-1">Новый погодный блок</div>
+                  <div className="weather-kicker text-gray-400 text-xs mt-1">Новый погодный блок</div>
                 </div>
                 <div className="text-right">
                   <div className="text-2xl font-bold text-gray-150">{now.uvIndex}</div>
                   <div className="text-xs text-gray-400">УФ-индекс</div>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="weather-air grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="rounded-lg bg-[#1b1d31] p-3">
                   <div className="text-xs text-gray-400">AQI</div>
                   <div className="text-xl font-semibold text-gray-150 mt-2">{air.current?.europeanAqi ?? "—"}</div>

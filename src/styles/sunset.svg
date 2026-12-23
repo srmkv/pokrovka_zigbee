@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" preserveAspectRatio="xMaxYMax slice">
+  <defs>
+    <radialGradient id="sky" cx="76%" cy="74%" r="80%" gradientTransform="translate(0 -.3) scale(1 1.4)">
+      <stop stop-color="#f99760"/>
+      <stop offset=".23" stop-color="#b6584c"/>
+      <stop offset=".55" stop-color="#653444"/>
+      <stop offset="1" stop-color="#30212f"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fff3c4"/>
+      <stop offset="1" stop-color="#ffae6a"/>
+    </linearGradient>
+    <linearGradient id="hill">
+      <stop stop-color="#2c1e2b"/>
+      <stop offset=".7" stop-color="#8f4844"/>
+      <stop offset="1" stop-color="#683043"/>
+    </linearGradient>
+    <path id="pine" d="M0 0l-4 14 2-1-6 12 4-2-7 14 9-3v6h4v-6l9 3-7-14 4 2-6-12 2 1z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h640v360H0z"/>
+  <g fill="#ffdbad">
+    <circle cx="380" cy="93" r="2"/><circle cx="428" cy="51" r="1.5"/>
+    <circle cx="548" cy="109" r="2"/><circle cx="517" cy="69" r="1"/>
+    <circle cx="286" cy="144" r="1.5"/><circle cx="606" cy="44" r="2"/>
+    <path d="M469 104l1.5 6 6 1.5-6 1.5-1.5 6-1.5-6-6-1.5 6-1.5zM578 70l1.5 7 7 1.5-7 1.5-1.5 7-1.5-7-7-1.5 7-1.5z"/>
+  </g>
+  <g fill="none" stroke="#ffd99e" stroke-opacity=".23">
+    <circle cx="488" cy="234" r="71"/>
+    <circle cx="488" cy="234" r="96"/>
+    <circle cx="488" cy="234" r="125"/>
+  </g>
+  <circle cx="488" cy="234" r="46" fill="url(#sun)"/>
+  <path fill="#ffd299" opacity=".32" d="M282 204l89-6 55 5zm226 24 68-7 34 3zm-135 9 57-4 38 4z"/>
+  <path fill="url(#hill)" d="M0 241l88-21 41-10 48 10 54-22 66 40 48-23 23 5 21-10 53 24 15-3 30 10 48-22 11 2 46-26 48-15v180H0z"/>
+  <path fill="#5f3241" d="M0 197l116-17 46 21 55 6 96 40 28-5 72 14 34 14 34-10 48-15 33-4 53-32 25-8v159H0z"/>
+  <path fill="#452738" d="M0 252l58-33 42 5 49-9 90 49 58 8 41-8 39 10 29 13 83-7 69-26 38-15 44-5v126H0z"/>
+  <path fill="#311f2c" d="M0 262l103-31 45 8 32-1 75 28 27-1 59 17 61 19 75-8 59-18 25-5 79-31v121H0z"/>
+  <g fill="#211921">
+    <use href="#pine" transform="translate(601 257) scale(.8)"/>
+    <use href="#pine" transform="translate(623 223) scale(1.45)"/>
+    <use href="#pine" transform="translate(577 269) scale(.66)"/>
+    <use href="#pine" transform="translate(559 277) scale(.65)"/>
+    <use href="#pine" transform="translate(521 286) scale(.7)"/>
+    <use href="#pine" transform="translate(503 301) scale(.5)"/>
+    <path d="M0 251l71-4 46 20 61 9 123 31 63 17 76 1 98-21 29-10 73-25v91H0z"/>
+  </g>
+</svg>

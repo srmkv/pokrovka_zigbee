@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import SideBar from "./components/SideBar";
 import MainContent from "./components/MainContent";
 import { UiPopupProvider } from "./contexts/UiPopupContext";
-import { ThemeId, isThemeId } from "./types/theme";
+import { ThemeId, isThemeId, themes } from "./types/theme";
+import "./styles/sunset.css";
+
 const App = () => {
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem("ui-theme");
@@ -11,10 +13,12 @@ const App = () => {
   // Боковая панель: на десктопе всегда видима, на мобильном — выезжающий drawer.
   const [navOpen, setNavOpen] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     localStorage.setItem("ui-theme", theme);
     // Держим фон <html> и theme-color в синхроне с темой (см. также public/index.html).
-    const bg = { dark: "#181825", light: "#ece2d4", midnight: "#04060c", day: "#eaf1fa" }[theme] || "#181825";
+    const bg = themes[theme].base;
+    // Диалоги рендерятся рядом с оболочкой приложения.
+    document.documentElement.dataset.theme = theme;
     document.documentElement.style.backgroundColor = bg;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", bg);

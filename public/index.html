@@ -9,11 +9,11 @@
   <meta name="description" content="Pokrovka Smart Home" />
   <script>
     /* Тема до загрузки React: гасим мигание (FOUC) — красим фон <html> сразу
-       из сохранённого выбора. Та же карта фонов продублирована в App.tsx. */
+       из сохранённого выбора. Та же карта фонов продублирована в src/types/theme.ts. */
     (function () {
       try {
         var t = localStorage.getItem('ui-theme');
-        var bg = { dark: '#181825', light: '#ece2d4', midnight: '#04060c', day: '#eaf1fa' }[t] || '#181825';
+        var bg = { dark: '#181825', light: '#ece2d4', midnight: '#04060c', day: '#eaf1fa', sunset: '#151216' }[t] || '#181825';
         document.documentElement.style.backgroundColor = bg;
         var m = document.querySelector('meta[name="theme-color"]');
         if (m) m.setAttribute('content', bg);

@@ -2,7 +2,7 @@
 import React from "react";
 
 export interface LargeCardProps {
-  title: string;
+  title: React.ReactNode;
   num: number | string;         // можно и строку
   desc?: string;                // сделал необязательным
   children?: React.ReactNode;   // чтобы TS не ругался

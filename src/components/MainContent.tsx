@@ -26,7 +26,7 @@ import VpnSettingsPanel from "./Settings/VpnSettingsPanel";
 import ZigbeePanel, { DeviceLinksPanel } from "./Zigbee/ZigbeePanel";
 import IrRemotesPanel from "./IR/IrRemotesPanel";
 import IrControls from "./IR/IrControls";
-import { ThemeId } from "../types/theme";
+import { ThemeId, THEME_IDS, themes } from "../types/theme";
 
 import { Dashboard, AlarmStrip, LastRun, MenuTiles, useSummary, routes, Page, Icon } from "./Dashboard";
 import "./dashboard.css";
@@ -240,78 +240,37 @@ const MainContent: React.FC<MainContentProps> = ({ theme, setTheme, onOpenNav })
                   </select>
                 </label>
 
-                <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <button
-                    type="button"
-                    onClick={() => setTheme("dark")}
-                    className={`rounded-2xl border p-5 text-left transition ${theme === "dark" ? "border-blue-500 bg-[#1b1d31] shadow-lg" : "border-[#2a2b46] bg-[#131522]"}`}
-                  >
-                    <div className="text-lg font-semibold text-gray-150">Тёмная тема</div>
-                    <div className="text-sm text-gray-400 mt-1">Текущая базовая тема панели.</div>
-                    <div className="mt-4 rounded-xl border border-[#2a2b46] bg-[#181825] p-4">
-                      <div className="h-3 w-24 rounded bg-blue-500 mb-3"></div>
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="h-16 rounded-lg bg-[#22243c]"></div>
-                        <div className="h-16 rounded-lg bg-[#22243c]"></div>
-                        <div className="h-16 rounded-lg bg-[#22243c]"></div>
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setTheme("light")}
-                    className={`rounded-2xl border p-5 text-left transition ${theme === "light" ? "border-blue-500 bg-[#f8fbff] shadow-lg" : "border-[#2a2b46] bg-[#131522]"}`}
-                  >
-                    <div className="text-lg font-semibold text-gray-150">Светлая тема</div>
-                    <div className="text-sm text-gray-400 mt-1">Светлый интерфейс для дневной работы.</div>
-                    <div className="mt-4 rounded-xl border border-[#d7dce5] bg-white p-4">
-                      <div className="h-3 w-24 rounded bg-blue-400 mb-3"></div>
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="h-16 rounded-lg bg-[#eef3f8]"></div>
-                        <div className="h-16 rounded-lg bg-[#eef3f8]"></div>
-                        <div className="h-16 rounded-lg bg-[#eef3f8]"></div>
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setTheme("midnight")}
-                    className={`rounded-2xl border p-5 text-left transition ${theme === "midnight" ? "border-cyan-400 bg-[#0c111d] shadow-lg" : "border-[#2a2b46] bg-[#131522]"}`}
-                  >
-                    <div className="text-lg font-semibold text-gray-150">Ночь</div>
-                    <div className="text-sm text-gray-400 mt-1">
-                      Почти чёрный фон и холодный циан — для ночного режима панели.
-                    </div>
-                    <div className="mt-4 rounded-xl border border-[#16324a] bg-[#05070d] p-4">
-                      <div className="h-3 w-24 rounded bg-cyan-400 mb-3"></div>
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="h-16 rounded-lg bg-[#0d1320]"></div>
-                        <div className="h-16 rounded-lg bg-[#0d1320]"></div>
-                        <div className="h-16 rounded-lg bg-[#0d1320]"></div>
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setTheme("day")}
-                    className={`rounded-2xl border p-5 text-left transition ${theme === "day" ? "border-sky-500 bg-[#eef4fb] shadow-lg" : "border-[#2a2b46] bg-[#131522]"}`}
-                  >
-                    <div className="text-lg font-semibold text-gray-150">День</div>
-                    <div className="text-sm text-gray-400 mt-1">
-                      Прохладный дневной свет: чистые холодные тона и небесно-голубой акцент.
-                    </div>
-                    <div className="mt-4 rounded-xl border border-[#cdddee] bg-[#f7fafe] p-4">
-                      <div className="h-3 w-24 rounded bg-sky-500 mb-3"></div>
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="h-16 rounded-lg bg-[#e3edf8]"></div>
-                        <div className="h-16 rounded-lg bg-[#e3edf8]"></div>
-                        <div className="h-16 rounded-lg bg-[#e3edf8]"></div>
-                      </div>
-                    </div>
-                  </button>
+                <div className="theme-picker" role="group" aria-label="Оформление">
+                  {THEME_IDS.map((id) => {
+                    const { title, hint, base, card, accent } = themes[id];
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className="theme-choice"
+                        aria-pressed={theme === id}
+                        onClick={() => setTheme(id)}
+                      >
+                        <span className="theme-sample" data-preview={id} style={{ backgroundColor: base }} aria-hidden="true">
+                          <svg viewBox="0 0 160 84" fill={card}>
+                            <rect x="10" y="10" width="38" height="64" rx="6" />
+                            <circle cx="29" cy="28" r="9" fill={accent} />
+                            <path d="M20 50h18m-14 8h10" stroke={accent} strokeWidth="3" strokeLinecap="round" />
+                            <rect x="54" y="10" width="96" height="14" rx="5" />
+                            <rect x="57" y="13" width="30" height="8" rx="3" fill={accent} />
+                            <rect x="54" y="30" width="45" height="44" rx="6" />
+                            <rect x="105" y="30" width="45" height="44" rx="6" />
+                            <path d="M63 41h18m32 0h19" stroke={accent} strokeWidth="3" strokeLinecap="round" />
+                          </svg>
+                        </span>
+                        <span className="theme-title">
+                          {title}
+                          {theme === id && <span aria-hidden="true">✓</span>}
+                        </span>
+                        <span className="theme-hint">{hint}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
               <div className="settings-stack">
