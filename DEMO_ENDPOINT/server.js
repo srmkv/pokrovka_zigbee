@@ -175,7 +175,7 @@ function defaultRules() {
     {
       id: "device-offline-warning",
       name: "Устройство недоступно",
-      description: "Создаёт warning-уведомление, если heartbeat устройства пропал",
+      description: "Создаёт предупреждение, если heartbeat устройства пропал",
       enabled: true,
       priority: "warning"
     }
@@ -323,19 +323,27 @@ function loadState() {
       ensureSensorRegistryState();
       console.log("Состояние загружено из файла.");
     } catch (e) {
-      console.warn("Ошибка чтения state.json:", e);
+      throw new Error("Не удалось прочитать state.json, перезапись отменена", { cause: e });
     }
   }
 }
 
 function saveState() {
   try {
-    // mode 0600: в state.json лежат секреты (telegram-токен, alice-токены) — не даём читать чужим.
-    fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), { mode: 0o600 });
-    try { fs.chmodSync(STATE_PATH, 0o600); } catch (_) {} // на случай уже существующего файла
+    const tmp = STATE_PATH + ".tmp-" + process.pid;
+    const owner = fs.existsSync(STATE_PATH) && fs.statSync(STATE_PATH);
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: "wx" });
+      if (owner && process.getuid() === 0) fs.chownSync(tmp, owner.uid, owner.gid);
+      fs.renameSync(tmp, STATE_PATH);
+    } finally {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
   } catch (e) {
     console.warn("Ошибка сохранения state.json:", e);
+    return false;
   }
+  return true;
 }
 
 function mergeRules(savedRules) {
@@ -629,7 +637,19 @@ function updateLeakTimes() {
   if (state.kitchenSensor !== "leak") state.lastLeakKitchen = null;
 }
 
+// Inventory is authoritative only after the current MQTT session has received bridge/devices.
+let inventory = null;
+const liveValveReports = new Map();
+const valveRequests = new Map();
+function registeredDevices() {
+  return Object.values(state.devices || {}).filter(d =>
+    !d.id.startsWith("zigbee:") || inventory?.has(d.id.slice(7)));
+}
+
 function effectiveDeviceStatus(device) {
+  if (device?.id?.startsWith("zigbee:")) {
+    return zigbeeDeviceRuntimeStatus(state.zigbee.devices[device.id.slice(7)]);
+  }
   if (!device?.lastSeenAt) return "unknown";
   const timeoutMs = Number(device?.timeoutMs || DEVICE_TIMEOUT_MS);
   return Date.now() - new Date(device.lastSeenAt).getTime() <= timeoutMs ? "online" : "offline";
@@ -658,9 +678,21 @@ function touchDevice(deviceId, patch = {}) {
 
 function reconcileDeviceStates() {
   let changed = false;
-  Object.values(state.devices).forEach(device => {
+  registeredDevices().forEach(device => {
     const nextStatus = effectiveDeviceStatus(device);
+    if (device.id.startsWith("zigbee:") && !device.observed && nextStatus !== "unknown") {
+      device.observed = true;
+      device.status = nextStatus;
+      return;
+    }
     if (device.status !== nextStatus) {
+      // Learning the initial status or reconnecting is not a transition.
+      if (device.id.startsWith("zigbee:") && (nextStatus === "unknown" || device.status === "unknown")) {
+        device.status = nextStatus;
+        device.observed = nextStatus !== "unknown";
+        changed = true;
+        return;
+      }
       device.status = nextStatus;
       changed = true;
       logEvent({
@@ -721,16 +753,15 @@ function getSensorComputedState(sensor) {
 
   const lastTriggerAt = saved.lastTriggerAt ?? legacyLastTriggerAt ?? null;
   const lastSeenAt = saved.lastSeenAt || (sensor.legacyKey === "washingMachineSensor" ? state.washingMachineLastSeenAt || null : null);
-  // Честный статус: «unknown» (→ «Нет данных»), пока датчик реально не отчитался.
-  // Раньше дефолтное "dry" (и в sensorStates, и в legacy-ключах) протекало в UI как
-  // «Всё сухо» даже для датчиков, которые ни разу не присылали данные. Признак реального
-  // отчёта — только lastSeenAt/lastTriggerAt (applySensorState всегда ставит lastSeenAt),
-  // а НЕ saved.status (он засеян значением "dry").
-  const hasReport = !!(lastSeenAt || lastTriggerAt);
+  const age = Date.now() - Date.parse(lastSeenAt);
+  const recent = age >= 0 && age <= DEVICE_TIMEOUT_MS;
+  const reported = saved.status || legacyStatus;
+  // Never clear a leak just because the sensor stopped reporting.
+  const status = reported === "leak" ? "leak" : recent && reported === "dry" ? "dry" : "unknown";
 
   return {
     sensorId: sensor.id,
-    status: hasReport ? (saved.status || legacyStatus || "unknown") : "unknown",
+    status,
     lastTriggerAt,
     lastSeenAt,
     lastPayload: saved.lastPayload || (sensor.legacyKey === "washingMachineSensor" ? state.washingMachineLastPayload || null : null),
@@ -820,10 +851,10 @@ function resetRegisteredSensor(sensor) {
   const current = state.sensorStates[sensor.id] || {};
   const nextState = {
     ...current,
-    status: "dry",
-    lastTriggerAt: null,
+    status: current.status === "leak" ? "leak" : "unknown",
+    lastTriggerAt: current.lastTriggerAt || null,
     lastResetAt: nowIso(),
-    lastSeenAt: current.lastSeenAt || nowIso(),
+    lastSeenAt: current.lastSeenAt || null,
     resetVersion: (current.resetVersion || 0) + 1,
     maintenanceUntil: current.maintenanceUntil || null,
     maintenanceReason: current.maintenanceReason || ""
@@ -847,7 +878,7 @@ function resetRegisteredSensor(sensor) {
 
 function summarizeHomeState() {
   ensureSensorRegistryState();
-  const devices = Object.values(state.devices || {});
+  const devices = registeredDevices();
   const onlineDevices = devices.filter(d => effectiveDeviceStatus(d) === "online").length;
   const offlineDevices = devices.filter(d => effectiveDeviceStatus(d) === "offline").length;
   const sensorItems = (state.sensorRegistry || []).filter(sensor => sensor.isActive !== false);
@@ -856,9 +887,11 @@ function summarizeHomeState() {
     .filter(item => item.state.status === "leak");
   const unreadCritical = state.notifications.filter(note => !note.acknowledgedAt && note.priority === "critical").length;
   const unreadWarning = state.notifications.filter(note => !note.acknowledgedAt && note.priority === "warning").length;
-  const overallStatus = activeLeakItems.length > 0 || unreadCritical > 0
+  const sensorsUnknown = sensorItems.filter(sensor => getSensorComputedState(sensor).status === "unknown").length;
+  const safety = safetyStatus();
+  const overallStatus = activeLeakItems.length > 0 || unreadCritical > 0 || safety.alarms.length > 0
     ? "critical"
-    : (offlineDevices > 0 || unreadWarning > 0 ? "warning" : "normal");
+    : (offlineDevices > 0 || unreadWarning > 0 || sensorsUnknown || !safety.connected ? "warning" : "normal");
 
   return {
     overallStatus,
@@ -868,7 +901,10 @@ function summarizeHomeState() {
     totalDevices: devices.length,
     sensorsTotal: sensorItems.length,
     sensorsOk: sensorItems.filter(sensor => getSensorComputedState(sensor).status === "dry").length,
-    sensorsUnknown: sensorItems.filter(sensor => getSensorComputedState(sensor).status === "unknown").length,
+    sensorsUnknown,
+    safety,
+    activeScenarioName: state.scenarios?.items?.find(i => i.id === state.scenarios.activeScenarioId)?.name || null,
+    lastRun: state.scenarios?.lastRun || null,
     activeLeaks: activeLeakItems.length,
     activeLeakSensors: activeLeakItems.map(item => ({
       id: item.sensor.id,
@@ -956,6 +992,8 @@ function ensureScenarioState() {
 
 // Приводит набор устройств к состоянию из сценария. "skip"/отсутствие = не трогать.
 async function applyScenarioActions(actions) {
+  const steps = [];
+  const step = (name,status,detail) => steps.push({ name, status, detail });
   actions = (actions && typeof actions === "object") ? actions : {};
 
   // Лампы: дедуп по RF-коду (общий канал), тоггл только если состояние отличается.
@@ -972,26 +1010,39 @@ async function applyScenarioActions(actions) {
   for (const [code, info] of byCode) {
     const anyTag = (SCENARIO_LAMPS.find(l => l.code === code) || {}).tag;
     const current = !!(state.relays && state.relays[anyTag]);
-    if (current !== info.want) {
-      await sendToArduino(`relay?code=${code}`);
-      await new Promise(r => setTimeout(r, 400));
+    const name = SCENARIO_LAMPS.filter(l => l.code === code).map(l => l.label).join(", ");
+    if (current === info.want) {
+      step(name, "saved", "Без команды · совпадает с сохранённым значением");
+      continue;
     }
-    state.relays = state.relays || {};
+    const result = await sendToArduino(`relay?code=${code}`);
+    await new Promise(r => setTimeout(r, 400));
+    if (result === null) {
+      step(name, "failed", "Нет ответа Arduino");
+      continue;
+    }
+    step(name, "sent", "Arduino принял команду · RF без обратной связи");
+    state.relays ||= {};
     for (const l of SCENARIO_LAMPS) if (l.code === code) state.relays[l.tag] = info.want;
   }
-
-  // Подсветка (LED): команда on/off на Arduino.
   if (actions.led === "on" || actions.led === "off") {
-    await sendToArduino(actions.led);
-    state.light = state.light || {};
-    state.light.effect = actions.led;
+    if (await sendToArduino(actions.led) === null) step("Подсветка", "failed", "Нет ответа Arduino");
+    else {
+      state.light ||= {};
+      state.light.effect = actions.led;
+      step("Подсветка", "sent", "Команда принята Arduino");
+    }
   }
 
   // Жалюзи (state-driven, как в UI).
   const bl = (actions.blinds && typeof actions.blinds === "object") ? actions.blinds : {};
   state.blinds = state.blinds || {};
   for (const zone of ["kitchen", "holl", "room"]) {
-    if (typeof bl[zone] === "number") state.blinds[zone] = Math.max(0, Math.min(100, Math.round(bl[zone])));
+    if (typeof bl[zone] === "number") {
+      state.blinds[zone] = Math.max(0, Math.min(100, Math.round(bl[zone])));
+      const room = { kitchen:"Кухня", holl:"Зал", room:"Комната" }[zone];
+      step("Жалюзи · " + room, "saved", "Задано " + state.blinds[zone] + "% · без подтверждения");
+    }
   }
 
   // Тёплый пол.
@@ -1002,29 +1053,39 @@ async function applyScenarioActions(actions) {
     if (v && typeof v === "object" && typeof v.on === "boolean") {
       const temp = Math.max(15, Math.min(35, Math.round(Number(v.temp) || 20)));
       state.floor[key] = { on: v.on, temp };
+      step("Пол · " + (key === "bath" ? "Ванная" : "Прихожая"), "saved",
+        "Задано " + (v.on ? temp + " °C" : "выключение") + " · без подтверждения");
     }
   }
 
   // Краны водоснабжения (все настроенные).
   if (actions.valves === "open" || actions.valves === "close") {
-    const valves = (state.waterValves && typeof state.waterValves === "object") ? state.waterValves : {};
-    for (const cfg of Object.values(valves)) {
-      if (!cfg || !cfg.friendlyName) continue;
+    const valves = Object.entries(state.waterValves || {}).filter(([,v])=>v?.friendlyName);
+    if (!valves.length) step("Вода", "failed", "Нет привязанных кранов");
+    await Promise.all(valves.map(async ([id,cfg]) => {
+      const room = id.startsWith("bath") ? "Ванная" : "Гардеробная";
+      const label = room + " · " + (cfg.label || "Вода");
+      const open = actions.valves === "open";
+      const v = resolveTargetStateValues(cfg.friendlyName);
       try {
-        const v = resolveTargetStateValues(cfg.friendlyName);
-        await zigbeePublish(`${cfg.friendlyName}/set`, { state: actions.valves === "open" ? v.on : v.off });
-      } catch (e) { /* кран недоступен — пропускаем */ }
-    }
+        await setValve(cfg.friendlyName, open ? v.on : v.off);
+        step(label, "confirmed", open ? "Кран сообщил об открытии" : "Кран сообщил о закрытии");
+      } catch (e) {
+        step(label, "failed", (open ? "Открытие" : "Закрытие") + " не подтверждено. " + e.message);
+      }
+    }));
   }
-
-  // ИК-кнопки (например, выключить ТВ).
   for (const ref of (Array.isArray(actions.ir) ? actions.ir : [])) {
-    const remote = (state.irRemotes || []).find(r => r && r.id === (ref && ref.remoteId));
-    const btn = remote && (remote.buttons || []).find(b => b && b.id === (ref && ref.buttonId));
-    if (remote && btn && remote.blaster) {
-      try { await zigbeePublish(`${remote.blaster}/set`, { ir_code_to_send: btn.code }); } catch (e) { /* ignore */ }
-    }
+    const remote = (state.irRemotes || []).find(r => r?.id === ref?.remoteId);
+    const btn = remote?.buttons?.find(b => b?.id === ref?.buttonId);
+    const title = "ИК · " + (remote?.name || "Пульт");
+    try {
+      if (!remote?.blaster || !btn || zigbeeDeviceRuntimeStatus(state.zigbee.devices[remote.blaster]) !== "online") throw new Error();
+      await zigbeePublish(`${remote.blaster}/set`, {ir_code_to_send:btn.code});
+      step(title,"sent","Отправлено · без подтверждения");
+    } catch { step(title,"failed","Команда ИК не отправлена"); }
   }
+  return steps;
 }
 
 // Валидация/нормализация actions из редактора.
@@ -1059,36 +1120,32 @@ function sanitizeScenarioActions(input) {
   };
 }
 
+let scenarioRunning = false;
 async function applyScenario(scenarioId, source = "ui") {
   ensureScenarioState();
   const scenario = state.scenarios.items.find(item => item.id === scenarioId);
   if (!scenario) return null;
-
-  await applyScenarioActions(scenario.actions);
-  state.scenarios.activeScenarioId = scenario.id;
-  state.scenarios.lastAppliedAt = nowIso();
-
-  logEvent({
-    type: "scenario",
-    title: `Сценарий: ${scenario.name}`,
-    text: scenario.description,
-    priority: "info",
-    source,
-    payload: { scenarioId: scenario.id }
-  });
-
-  createNotification({
-    title: `Активирован сценарий «${scenario.name}»`,
-    text: scenario.description,
-    priority: "info",
-    source,
-    payload: { scenarioId: scenario.id }
-  });
-
-  saveState();
-  return scenario;
+  if (scenarioRunning) throw new Error("Сценарий уже выполняется");
+  scenarioRunning = true;
+  try {
+    const steps = await applyScenarioActions(scenario.actions);
+    const errors = steps.filter(x => x.status === "failed");
+    const result = !steps.length ? "Нет действий" : errors.length === steps.length ? "Не выполнено"
+      : errors.length ? "Выполнено частично" : steps.every(x => x.status === "confirmed") ?
+        "Подтверждено" : "Без полного подтверждения";
+    const run = { id: scenario.id, name: scenario.name, at: nowIso(), result, steps, ok: !!steps.length && !errors.length };
+    state.scenarios.lastRun = run;
+    state.scenarios.activeScenarioId = run.ok ? scenario.id : null;
+    state.scenarios.lastAppliedAt = run.at;
+    const title = scenario.name + " · " + result;
+    const text = (errors.length ? errors : steps).map(x => x.name + " — " + x.detail).join("\n") || "Действия не выбраны";
+    const note = { title, text, priority: run.ok ? "info" : "warning", source, payload: {scenarioId} };
+    logEvent({type:"scenario", ...note});
+    createNotification(note);
+    saveState();
+    return run;
+  } finally { scenarioRunning = false; }
 }
-
 
 // ===== Zigbee / Zigbee2MQTT integration =====
 const ZIGBEE_DEVICE_TIMEOUT_MS = Number(process.env.ZIGBEE_DEVICE_TIMEOUT_MS || 2 * 60 * 60 * 1000);
@@ -1118,7 +1175,7 @@ function effectiveZigbeeValues(values, effectiveStatus, exposesProps) {
     }
   }
 
-  if (effectiveStatus === "offline") out._stale = true;
+  if (effectiveStatus !== "online") out._stale = true;
 
   if (exposesProps && exposesProps.size) {
     for (const k of Object.keys(out)) {
@@ -1646,27 +1703,30 @@ function handleZigbeeBridgeTopic(relativeTopic, payload) {
   const z = ensureZigbeeState();
   if (relativeTopic === "bridge/state") {
     z.bridgeState = typeof payload === "string" ? payload : (payload?.state || "unknown");
+    if (z.bridgeState !== "online") {
+      liveValveReports.clear();
+      for (const d of Object.values(z.devices)) d.availability = "unknown";
+    }
     z.lastSeenAt = nowIso();
     return;
   }
 
   if (relativeTopic === "bridge/devices" && Array.isArray(payload)) {
-    payload.forEach(device => {
+    const names = new Set();
+    for (const device of payload) {
       const next = upsertZigbeeDevice(device);
-      if (next && next.type !== "Coordinator") {
-        touchDevice(`zigbee:${next.friendlyName}`, {
-          name: next.friendlyName,
-          source: "zigbee",
-          timeoutMs: ZIGBEE_DEVICE_TIMEOUT_MS,
-          meta: {
-            ieeeAddress: next.ieeeAddress,
-            modelId: next.modelId,
-            manufacturer: next.manufacturer,
-            powerSource: next.powerSource
-          }
-        });
-      }
-    });
+      if (!next || next.type === "Coordinator") continue;
+      const name = next.friendlyName;
+      names.add(name);
+      const id = "zigbee:" + name;
+      const entry = state.devices[id] ||= { id, createdAt: nowIso(), status: "unknown" };
+      entry.name = zigbeeTitle(name);
+      entry.source = "zigbee";
+      if (!entry.lastSeenAt) entry.lastSeenAt = next.lastMessageAt || null;
+      entry.timeoutMs = ZIGBEE_DEVICE_TIMEOUT_MS;
+    }
+    inventory = names;
+    for (const name of liveValveReports.keys()) if (!names.has(name)) liveValveReports.delete(name);
     z.lastSeenAt = nowIso();
     return;
   }
@@ -1835,7 +1895,7 @@ function handleZigbeeNotify(friendlyName, before, payload) {
   sendTelegramMessage(text, { force: true }).catch((e) => console.warn("Zigbee notify Telegram:", e.message));
 }
 
-function handleZigbeeMqttMessage(topic, payloadBuffer) {
+function handleZigbeeMqttMessage(topic, payloadBuffer, packet = {}) {
   const z = ensureZigbeeState();
   const base = getZigbeeBaseTopic();
   if (topic !== base && !topic.startsWith(`${base}/`)) return;
@@ -1854,9 +1914,7 @@ function handleZigbeeMqttMessage(topic, payloadBuffer) {
     if (relativeTopic.endsWith("/availability")) {
       const friendlyName = relativeTopic.slice(0, -"/availability".length);
       const device = upsertZigbeeDevice({ friendly_name: friendlyName }, { availability: extractAvailability(payload), availabilityUpdatedAt: nowIso() });
-      if (device) {
-        touchDevice(`zigbee:${device.friendlyName}`, { name: device.friendlyName, source: "zigbee", timeoutMs: ZIGBEE_DEVICE_TIMEOUT_MS, meta: { availability: device.availability } });
-      }
+      if (device?.availability !== "online") liveValveReports.delete(friendlyName);
       saveStateSoon();
       return;
     }
@@ -1864,6 +1922,16 @@ function handleZigbeeMqttMessage(topic, payloadBuffer) {
     const friendlyName = resolveFriendlyNameFromRelativeTopic(relativeTopic);
     if (!friendlyName) return;
 
+    // Replayed MQTT states must not run links, send commands or freshen readings.
+    if (packet.retain) {
+      // Restore alarm values on reconnect without triggering any automations.
+      if (payload && typeof payload === "object") {
+        for (const key of ["smoke", "gas", "water_leak"]) {
+          if (payload[key] === true) (z.values[friendlyName] ||= {})[key] = true;
+        }
+      }
+      return;
+    }
     upsertZigbeeDevice({ friendly_name: friendlyName }, { lastMessageAt: nowIso() });
     if (looksLikeZigbeeStatePayload(payload)) {
       const before = z.values[friendlyName];
@@ -1888,7 +1956,12 @@ function handleZigbeeMqttMessage(topic, payloadBuffer) {
         merged._motionAt = null;
       }
       z.values[friendlyName] = merged;
-      touchDevice(`zigbee:${friendlyName}`, { name: friendlyName, source: "zigbee", timeoutMs: ZIGBEE_DEVICE_TIMEOUT_MS, meta: payload });
+      const entry = state.devices["zigbee:" + friendlyName];
+      if (entry) entry.lastSeenAt = nowIso();
+      if (payload.state != null && zigbeeDeviceRuntimeStatus(z.devices[friendlyName]) === "online") {
+        liveValveReports.set(friendlyName, { value: payload.state, at: nowIso() });
+        valveRequests.get(friendlyName)?.(payload.state);
+      }
       recordZigbeeEventForHomeLog(friendlyName, payload);
       handleZigbeeNotify(friendlyName, before, payload);
       if (actionValue != null && String(actionValue).trim() !== "") {
@@ -1964,6 +2037,9 @@ function connectZigbeeMqtt() {
   });
 
   zigbeeClient.on("close", () => {
+    liveValveReports.clear();
+    state.zigbee.bridgeState = "unknown";
+    for (const dev of Object.values(state.zigbee.devices)) dev.availability = "unknown";
     const stateRef = ensureZigbeeState();
     stateRef.mqttConnected = false;
     saveStateSoon();
@@ -1996,30 +2072,87 @@ function zigbeePublish(relativeTopic, payload) {
 }
 
 function zigbeeDeviceRuntimeStatus(device) {
-  // Доступность из Zigbee2MQTT (availability включён в конфиге) — авторитетный сигнал.
-  // Раньше статус выводился из возраста последнего сообщения, из-за чего редко
-  // отчитывающиеся устройства (ИК-бластер, батарейные датчики) ложно показывались
-  // offline, хотя z2m считает их online. Теперь доверяем availability, а эвристику
-  // по возрасту последнего сообщения применяем только как фолбэк, когда availability
-  // неизвестна.
-  if (device?.availability === "offline") return "offline";
-  if (device?.availability === "online") return "online";
-  const last = device?.lastMessageAt || device?.availabilityUpdatedAt || device?.updatedAt;
-  if (!last) return "unknown";
-  return Date.now() - new Date(last).getTime() <= ZIGBEE_DEVICE_TIMEOUT_MS ? "online" : "unknown";
+  if (!device || !zigbeeClient?.connected || state.zigbee.bridgeState !== "online") return "unknown";
+  if (device.type === "Coordinator") return "online";
+  if (!inventory?.has(device.friendlyName)) return "unknown";
+  return ["offline", "online"].includes(device.availability) ? device.availability : "unknown";
+}
+
+function zigbeeTitle(name) {
+  const d = state.zigbee.devices[name];
+  const types = { TS0205:"Датчик дыма", TS0601:"Датчик движения", TS1201:"ИК-пульт",
+    TS0044:"Кнопка", TS0001:"Кран", TS0011:"Реле", "lumi.sensor_switch":"Кнопка" };
+  return state.zigbeeLabels?.[name] || (types[d?.modelId] || "Устройство") + " · " + name.slice(-4);
+}
+
+function valveStatus(name) {
+  const online = zigbeeDeviceRuntimeStatus(state.zigbee.devices[name]) === "online";
+  const report = online && liveValveReports.get(name);
+  const values = resolveTargetStateValues(name);
+  const fresh = report && Date.now() - Date.parse(report.at) < 15 * 60 * 1000;
+  const position = !fresh ? null : report.value === values.on ? "open" : report.value === values.off ? "closed" : null;
+  return { online, position, at: report?.at || null };
+}
+
+function safetyStatus() {
+  const connected = !!(zigbeeClient?.connected && inventory && state.zigbee.bridgeState === "online");
+  const names = Array.from(inventory || []);
+  const alarms = [];
+  const smoke = [];
+  for (const name of names) {
+    const d = state.zigbee.devices[name];
+    const v = state.zigbee.values[name] || {};
+    const online = zigbeeDeviceRuntimeStatus(d) === "online";
+    if (d.modelId === "TS0205" || "smoke" in v) smoke.push({ name: zigbeeTitle(name), online });
+    for (const [key,label] of [["smoke","Дым"],["gas","Газ"],["water_leak","Протечка"]]) {
+      if (v[key] === true || v[key] === "true") alarms.push({key, text: label + " · " + zigbeeTitle(name), online});
+    }
+  }
+  const valves = Object.entries(state.waterValves || {}).filter(([,v])=>v?.friendlyName)
+    .map(([id,v])=>({id,label:v.label || "Вода", ...valveStatus(v.friendlyName)}));
+  return { connected, alarms, smoke, valves, count:names.length,
+    online:names.filter(n=>zigbeeDeviceRuntimeStatus(state.zigbee.devices[n]) === "online").length };
+}
+
+function setValve(name, value) {
+  if (!valveStatus(name).online) return Promise.reject(new Error("Кран вне сети"));
+  if (valveRequests.has(name)) return Promise.reject(new Error("Кран уже выполняет команду"));
+  const v = resolveTargetStateValues(name);
+  if (value !== v.on && value !== v.off) return Promise.reject(new Error("Укажите открытие или закрытие"));
+  liveValveReports.delete(name);
+  return new Promise((resolve,reject) => {
+    let finished = false;
+    const done = error => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      valveRequests.delete(name);
+      if (error) reject(error); else resolve();
+    };
+    const timer = setTimeout(()=>done(new Error("Кран не подтвердил положение")), 22000);
+    valveRequests.set(name, actual => { if (actual === value && valveStatus(name).online) done(); });
+    try { zigbeePublish(name + "/set", {state:value}).catch(()=>done(new Error("Ошибка отправки команды"))); }
+    catch { done(new Error("Нет связи с Zigbee")); }
+  });
 }
 
 function zigbeeStatusResponse() {
   const z = ensureZigbeeState();
   const devices = Object.values(z.devices || {})
+    .filter(d => d.type === "Coordinator" || inventory?.has(d.friendlyName))
     .map(device => {
       const effectiveStatus = zigbeeDeviceRuntimeStatus(device);
       const values = effectiveZigbeeValues(z.values?.[device.friendlyName] || {}, effectiveStatus, deviceExposeProps(device));
+      const valve = valveStatus(device.friendlyName);
+      if (!valve.position && Object.values(state.waterValves || {}).some(v => v?.friendlyName === device.friendlyName)) {
+        delete values.state;
+      }
       return {
         ...device,
         state: values,
         controls: zigbeeDeviceControls(device, values),
         effectiveStatus,
+        valve,
         notify: !!(state.zigbeeNotify && state.zigbeeNotify[device.friendlyName]),
         label: (state.zigbeeLabels && state.zigbeeLabels[device.friendlyName]) || null
       };
@@ -2063,6 +2196,10 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: false })); // для OAuth-форм Яндекс Алисы
 loadState();
+state.zigbee.bridgeState = "unknown";
+state.zigbee.mqttConnected = false;
+for (const dev of Object.values(state.zigbee.devices)) dev.availability = "unknown";
+for (const entry of Object.values(state.devices)) if (entry.id.startsWith("zigbee:")) entry.observed = false;
 ensureSensorRegistryState();
 saveState();
 reconcileDeviceStates();
@@ -2071,7 +2208,16 @@ connectZigbeeMqtt();
 
 app.get("/api/home", (req, res) => {
   updateLeakTimes();
-  res.json(state);
+  // Only public panel fields. Never serialize application credentials.
+  const { relays, light, floor, blinds } = state;
+  const view = { relays, light, floor, blinds };
+  for (const sensor of state.sensorRegistry) {
+    if (!Object.hasOwn(SENSOR_LABELS, sensor.legacyKey)) continue;
+    const reading = getSensorComputedState(sensor);
+    view[sensor.legacyKey] = reading.status;
+    view[lastLeakKeyByLegacyKey(sensor.legacyKey)] = reading.lastTriggerAt;
+  }
+  res.json(view);
 });
 
 app.get("/api/system/summary", (req, res) => {
@@ -2137,9 +2283,32 @@ app.get("/api/events", (req, res) => {
   res.json(state.eventLog.slice(0, limit));
 });
 
+app.post("/api/notifications/ack-visible", (req,res) => {
+  const ids = new Set(Array.isArray(req.body?.ids) ? req.body.ids : []);
+  const at = nowIso();
+  const acknowledged = [];
+  for (const n of state.notifications) {
+    if (!n.acknowledgedAt && ids.has(n.id)) {
+      n.acknowledgedAt = at;
+      acknowledged.push(n.id);
+    }
+  }
+  if (!saveState()) {
+    for (const n of state.notifications) if (acknowledged.includes(n.id)) n.acknowledgedAt=null;
+    return res.status(503).json({error:"Отметки не сохранены"});
+  }
+  res.json({acknowledged});
+});
+
 app.get("/api/notifications", (req, res) => {
   const limit = Math.max(1, Math.min(100, Number(req.query.limit || 20)));
-  res.json(state.notifications.slice(0, limit));
+  const notes = state.notifications.slice(0,limit).map(n => {
+    const name = typeof n.source === "string" && n.source.startsWith("zigbee:") && zigbeeTitle(n.source.slice(7));
+    if (!name) return n;
+    return { ...n, source: name, text: n.type === "device" || n.title === "Устройство недоступно"
+      ? "Нет связи с устройством" : n.text.replace(n.source.slice(7), name) };
+  });
+  res.json(notes);
 });
 
 app.post("/api/notifications/:id/ack", (req, res) => {
@@ -2152,7 +2321,7 @@ app.post("/api/notifications/:id/ack", (req, res) => {
 
 app.get("/api/devices", (req, res) => {
   reconcileDeviceStates();
-  const devices = Object.values(state.devices || {})
+  const devices = registeredDevices()
     .map(device => ({ ...device, effectiveStatus: effectiveDeviceStatus(device) }))
     .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id), "ru"));
   res.json(devices);
@@ -2195,7 +2364,7 @@ app.get("/api/scenarios/targets", (req, res) => {
   res.json({
     lamps: SCENARIO_LAMPS.map(l => ({ tag: l.tag, label: l.label, code: l.code })),
     blinds: [{ zone: "kitchen", label: "Кухня" }, { zone: "holl", label: "Зал" }, { zone: "room", label: "Комната" }],
-    floor: [{ key: "living", label: "Гостиная" }, { key: "bath", label: "Ванная" }],
+    floor: [{ key: "living", label: "Прихожая" }, { key: "bath", label: "Ванная" }],
     valvesConfigured: valves.length > 0,
     valves,
     irButtons,
@@ -2204,9 +2373,10 @@ app.get("/api/scenarios/targets", (req, res) => {
 
 app.post("/api/scenarios/apply", async (req, res) => {
   const { scenarioId } = req.body || {};
+  if (scenarioRunning) return res.status(409).json({error:"Другой сценарий ещё выполняется"});
   const scenario = await applyScenario(scenarioId, "ui");
   if (!scenario) return res.status(400).json({ error: "Unknown scenario" });
-  res.json({ ok: true, activeScenarioId: state.scenarios.activeScenarioId, scenarioId: scenario.id });
+  res.json({ ok: scenario.ok, activeScenarioId: state.scenarios.activeScenarioId, scenarioId: scenario.id, run: scenario });
 });
 
 // Редактирование сценария (имя/иконка/описание/действия).
@@ -2369,12 +2539,12 @@ app.post("/api/light/slider", async (req, res) => {
   if (typeof brightness !== "number" || brightness < 0 || brightness > 100) {
     return res.status(400).json({ error: "Bad brightness" });
   }
-  state.light.brightness = brightness;
-  saveState();
   const arduinoResp = await sendToArduino(`brightness?val=${brightness}`);
   if (arduinoResp === null) {
     return res.status(502).json({ error: "Не удалось связаться с Arduino" });
   }
+  state.light.brightness = brightness;
+  saveState();
   res.json({ brightness: state.light.brightness });
 });
 
@@ -2414,12 +2584,12 @@ app.post("/api/light/effects", async (req, res) => {
     return res.status(400).json({ error: "Bad effect" });
   }
 
-  state.light.effect = effect;
-  saveState();
   const arduinoResp = await sendToArduino(EFFECT_MAP[effect]);
   if (arduinoResp === null) {
     return res.status(502).json({ error: "Не удалось связаться с Arduino" });
   }
+  state.light.effect = effect;
+  saveState();
   res.json({ effect: state.light.effect });
 });
 
@@ -2450,7 +2620,7 @@ app.post("/api/relay/send-multiple", async (req, res) => {
     const resp = await sendToArduino(`relay?code=${code}`);
     results.push({ code, tag, state: on, success: resp !== null });
 
-    if (typeof tag === "string" && typeof on === "boolean") {
+    if (resp !== null && typeof tag === "string" && typeof on === "boolean") {
       state.relays = state.relays || {};
       state.relays[tag] = on;
     }
@@ -2702,7 +2872,9 @@ app.post("/api/zigbee/devices/:friendlyName/set", async (req, res) => {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       return res.status(400).json({ ok: false, error: "JSON object payload is required" });
     }
-    await zigbeePublish(`${friendlyName}/set`, payload);
+    const valve = Object.values(state.waterValves || {}).some(v => v?.friendlyName === friendlyName);
+    if (valve && payload.state != null) await setValve(friendlyName,payload.state);
+    else await zigbeePublish(`${friendlyName}/set`, payload);
     res.json({ ok: true, friendlyName, payload });
   } catch (e) {
     res.status(502).json({ ok: false, error: e.message || String(e), status: zigbeeStatusResponse() });
@@ -3300,7 +3472,7 @@ const ALICE_BLINDS = [
   { id: "blind:room", zone: "room", name: "Шторы в комнате", room: "Комната" }
 ];
 const ALICE_FLOOR = [
-  { id: "floor:living", key: "living", name: "Тёплый пол в гостиной", room: "Гостиная" },
+  { id: "floor:living", key: "living", name: "Тёплый пол в гостиной", room: "Прихожая" },
   { id: "floor:bath", key: "bath", name: "Тёплый пол в ванной", room: "Ванная" }
 ];
 const ALICE_VALVE_LABELS = {
@@ -3372,11 +3544,6 @@ function aliceBuildDevices() {
 
 const stOnOff = (value) => ({ type: "devices.capabilities.on_off", state: { instance: "on", value: !!value } });
 const stRange = (instance, value) => ({ type: "devices.capabilities.range", state: { instance, value } });
-const valveIsOn = (fn) => {
-  const raw = String(((state.zigbee && state.zigbee.values && state.zigbee.values[fn]) || {}).state ?? "").toLowerCase();
-  return ["on", "open", "opened", "true", "1"].includes(raw);
-};
-
 // Текущее состояние одного устройства (capabilities) для query.
 function aliceDeviceState(id) {
   const caps = [];
@@ -3400,7 +3567,9 @@ function aliceDeviceState(id) {
   } else if (id.startsWith("valve:")) {
     const slot = id.slice("valve:".length);
     const fn = ((state.waterValves || {})[slot] || {}).friendlyName;
-    caps.push(stOnOff(fn ? valveIsOn(fn) : false));
+    const position = fn && valveStatus(fn).position;
+    if (!position) return null;
+    caps.push(stOnOff(position === "open"));
   } else if (id.startsWith("scene:")) {
     const sid = id.slice("scene:".length);
     caps.push(stOnOff(state.scenarios && state.scenarios.activeScenarioId === sid));
@@ -3485,7 +3654,7 @@ async function aliceExecCapability(id, cap) {
     const fn = ((state.waterValves || {})[slot] || {}).friendlyName;
     if (!fn) throw new Error("not linked");
     const v = resolveTargetStateValues(fn);
-    await zigbeePublish(`${fn}/set`, { state: val ? v.on : v.off });
+    await setValve(fn, val ? v.on : v.off);
     return { instance: "on" };
   }
 
@@ -3502,7 +3671,7 @@ async function aliceExecCapability(id, cap) {
     const sid = id.slice("scene:".length);
     if (val) {
       const sc = await applyScenario(sid, "alice");
-      if (!sc) throw new Error("unknown scenario");
+      if (!sc?.ok) throw new Error("scenario not completed");
     }
     return { instance: "on" };
   }
@@ -3620,7 +3789,10 @@ app.get("/alice/v1.0/user/devices", (req, res) => {
 app.post("/alice/v1.0/user/devices/query", (req, res) => {
   if (!aliceAuthed(req)) return res.status(401).json({ request_id: aliceReqId(req) });
   const asked = ((req.body && req.body.devices) || []);
-  const devices = asked.map(d => ({ id: d.id, capabilities: aliceDeviceState(d.id) }));
+  const devices = asked.map(d => {
+    const capabilities = aliceDeviceState(d.id);
+    return capabilities === null ? {id:d.id, error_code:"DEVICE_UNREACHABLE"} : {id:d.id,capabilities};
+  });
   res.json({ request_id: aliceReqId(req), payload: { devices } });
 });
 
