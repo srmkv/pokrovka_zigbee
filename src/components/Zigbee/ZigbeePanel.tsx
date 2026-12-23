@@ -71,6 +71,7 @@ type ZigbeeDevice = {
   };
   state?: Record<string, unknown>;
   notify?: boolean;
+  label?: string | null;
 };
 
 type ZigbeeStatus = {
@@ -211,6 +212,12 @@ function customName(device: ZigbeeDevice): string | null {
   if (/^0x[0-9a-f]+$/i.test(name)) return null;
   if (device.ieeeAddress && name === device.ieeeAddress) return null;
   return name;
+}
+
+// Подпись из панели (state.zigbeeLabels на хабе) приоритетнее имени из Zigbee2MQTT.
+function displayName(device: ZigbeeDevice): string | null {
+  const label = String(device.label || "").trim();
+  return label || customName(device);
 }
 
 function accessFlags(access?: number) {
@@ -791,7 +798,10 @@ function inferDeviceProfile(device: ZigbeeDevice): DeviceProfile {
     return { kind: "button", title: "Кнопка", subtitle: "Показывает последнее действие", icon: "🔘", controllable: false };
   }
 
-  if (isButtonText && isBattery) {
+  // stateWritable исключает ложное срабатывание: реле с writable state — не беспроводная
+  // кнопка, даже если устройство отдаёт powerSource=Battery и в тексте есть "switch"
+  // (например Tongou TO-Q-SY1-ZT).
+  if (isButtonText && isBattery && !stateWritable) {
     return { kind: "button", title: "Кнопка / выключатель", subtitle: "Беспроводная кнопка: статус и последнее действие", icon: "🔘", controllable: false };
   }
 
@@ -1061,10 +1071,12 @@ function ImportantStateGrid({ device, profile }: { device: ZigbeeDevice; profile
   );
 }
 
-function ZigbeeDeviceCard({ device, advanced, onCommand, onSetNotify }: { device: ZigbeeDevice; advanced: boolean; onCommand: (friendlyName: string, payload: Record<string, unknown>) => Promise<void>; onSetNotify: (friendlyName: string, enabled: boolean) => Promise<void> }) {
+function ZigbeeDeviceCard({ device, advanced, onCommand, onSetNotify, onSetLabel }: { device: ZigbeeDevice; advanced: boolean; onCommand: (friendlyName: string, payload: Record<string, unknown>) => Promise<void>; onSetNotify: (friendlyName: string, enabled: boolean) => Promise<void>; onSetLabel: (friendlyName: string, label: string) => Promise<void> }) {
   const [raw, setRaw] = useState("{}");
   const [busy, setBusy] = useState(false);
   const [rawError, setRawError] = useState<string | null>(null);
+  const [editingLabel, setEditingLabel] = useState(false);
+  const [labelDraft, setLabelDraft] = useState("");
   const state = device.state || {};
   const status = device.effectiveStatus || device.availability || "unknown";
   const online = status === "online";
@@ -1107,6 +1119,18 @@ function ZigbeeDeviceCard({ device, advanced, onCommand, onSetNotify }: { device
     ? "Сеть активна"
     : (!online && readOnly ? "Недоступно" : statusTextFor(profile, state));
 
+  async function saveLabel() {
+    setBusy(true);
+    try {
+      await onSetLabel(device.friendlyName, labelDraft.trim());
+      setEditingLabel(false);
+    } catch (err: unknown) {
+      setRawError(err instanceof Error ? err.message : "Не удалось сохранить подпись");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className={`rounded-2xl border border-[#2a2b46] bg-[#131522] p-4 shadow-sm min-w-0 ${online ? "" : "opacity-60"}`}>
       <div className="flex items-start gap-3">
@@ -1119,9 +1143,37 @@ function ZigbeeDeviceCard({ device, advanced, onCommand, onSetNotify }: { device
         </div>
 
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-base font-bold text-gray-100">{customName(device) || profile.title}</h3>
+          {editingLabel ? (
+            <div className="flex items-center gap-1.5">
+              <input
+                autoFocus
+                value={labelDraft}
+                maxLength={64}
+                placeholder="Подпись, например «Комната»"
+                onChange={(e) => setLabelDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveLabel();
+                  if (e.key === "Escape") setEditingLabel(false);
+                }}
+                className="min-w-0 flex-1 rounded-lg border border-[#2a2b46] bg-[#111322] px-2 py-1 text-sm text-gray-100 outline-none focus:border-blue-500"
+              />
+              <button disabled={busy} onClick={saveLabel} className="shrink-0 rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60">OK</button>
+              <button disabled={busy} onClick={() => setEditingLabel(false)} className="shrink-0 rounded-lg border border-[#2a2b46] px-2 py-1 text-xs text-gray-300 hover:bg-[#1b1d31]">✕</button>
+            </div>
+          ) : (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h3 className="truncate text-base font-bold text-gray-100">{displayName(device) || profile.title}</h3>
+              {!isCoordinator && (
+                <button
+                  title="Подписать устройство (например «Комната»)"
+                  onClick={() => { setLabelDraft(String(device.label || "")); setEditingLabel(true); }}
+                  className="shrink-0 text-sm text-gray-500 hover:text-gray-300"
+                >✎</button>
+              )}
+            </div>
+          )}
           <div className={`truncate text-sm font-medium ${statusTextColor(profile, state, online)}`}>{statusText}</div>
-          {customName(device) && <div className="truncate text-[11px] text-gray-500">{profile.title}</div>}
+          {displayName(device) && <div className="truncate text-[11px] text-gray-500">{profile.title}</div>}
           {bat && <div className="mt-1.5 flex flex-wrap gap-1.5">{bat}</div>}
         </div>
 
@@ -1306,7 +1358,7 @@ function commandShortLabel(command: string): string {
 
 function deviceShortLabel(device?: ZigbeeDevice): string {
   if (!device) return "—";
-  const name = customName(device);
+  const name = displayName(device);
   if (name) return name;
   const profile = inferDeviceProfile(device);
   return `${profile.title} ${String(device.friendlyName || "").slice(-4)}`;
@@ -1621,6 +1673,17 @@ const ZigbeePanel: React.FC = () => {
     await load(true);
   }
 
+  async function setLabel(friendlyName: string, label: string) {
+    const response = await fetch(`${API_BASE}/zigbee/devices/${encodeURIComponent(friendlyName)}/label`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label }),
+    });
+    if (!response.ok) throw new Error(await readError(response));
+    showAlert({ tone: "info", title: "Подпись", message: label ? `Устройство подписано: «${label}»` : "Подпись удалена." });
+    await load(true);
+  }
+
   async function setNotify(friendlyName: string, enabled: boolean) {
     const response = await fetch(`${API_BASE}/zigbee/devices/${encodeURIComponent(friendlyName)}/notify`, {
       method: "POST",
@@ -1635,7 +1698,7 @@ const ZigbeePanel: React.FC = () => {
   const filteredDevices = status.devices.filter((device) => {
     if (!query.trim()) return true;
     const controls = getDeviceControls(device).map((control) => `${control.label} ${control.property}`).join(" ");
-    const haystack = [device.friendlyName, device.ieeeAddress, device.modelId, device.manufacturer, device.definition?.description, controls].filter(Boolean).join(" ").toLowerCase();
+    const haystack = [device.label, device.friendlyName, device.ieeeAddress, device.modelId, device.manufacturer, device.definition?.description, controls].filter(Boolean).join(" ").toLowerCase();
     return haystack.includes(query.trim().toLowerCase());
   });
 
@@ -1709,7 +1772,7 @@ const ZigbeePanel: React.FC = () => {
         <div className="rounded-2xl border border-[#2a2b46] bg-[#131522] p-5 text-gray-400">Устройств пока нет. Открой pairing и добавь первое Zigbee-устройство.</div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {filteredDevices.map((device) => <ZigbeeDeviceCard key={device.friendlyName} device={device} advanced={advanced} onCommand={sendCommand} onSetNotify={setNotify} />)}
+          {filteredDevices.map((device) => <ZigbeeDeviceCard key={device.friendlyName} device={device} advanced={advanced} onCommand={sendCommand} onSetNotify={setNotify} onSetLabel={setLabel} />)}
         </div>
       )}
     </div>

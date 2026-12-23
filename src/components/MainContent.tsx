@@ -10,11 +10,7 @@ import TrafficWidget from "./TrafficWidget";
 import WaterValves from "./Water/WaterValves";
 import WeatherTab from "./Weather/WeatherTab";
 import LeakSensorsRow from "./Water/LeakSensorsRow";
-import LampBulbPrihozhaya from "./LightOsn/LampBulbPrihozhaya";
-import LampBulbHoll from "./LightOsn/LampBulbHoll";
-import LampBulbKitchen from "./LightOsn/LampBulbKitchen";
-import LampBulbBath from "./LightOsn/LampBulbBath";
-import LampBulbGarderob from "./LightOsn/LampBulbGarderob";
+import LampsPanel from "./Light/LampsPanel";
 import AutomationOverview from "./Automation/AutomationOverview";
 import ScenarioPanel from "./Automation/ScenarioPanel";
 import RulesPanel from "./Automation/RulesPanel";
@@ -101,16 +97,7 @@ const MainContent: React.FC<MainContentProps> = ({ theme, setTheme, onOpenNav })
       ) : tab === "control" ? (
         <div className="h-full min-h-0 overflow-auto pr-1">
           <div className="grid grid-cols-1 gap-4">
-            <div className="rounded-2xl border border-[#2a2b46] bg-[#131522] p-4">
-              <div className="mb-2 text-sm font-semibold uppercase tracking-wide text-gray-400">Освещение</div>
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 items-start">
-                <LampBulbPrihozhaya />
-                <LampBulbHoll />
-                <LampBulbKitchen />
-                <LampBulbBath />
-                <LampBulbGarderob />
-              </div>
-            </div>
+            <LampsPanel />
 
             <div className="rounded-2xl border border-[#2a2b46] bg-[#131522] p-4">
               <div className="mb-2 text-sm font-semibold uppercase tracking-wide text-gray-400">Подсветка</div>

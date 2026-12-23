@@ -2020,7 +2020,8 @@ function zigbeeStatusResponse() {
         state: values,
         controls: zigbeeDeviceControls(device, values),
         effectiveStatus,
-        notify: !!(state.zigbeeNotify && state.zigbeeNotify[device.friendlyName])
+        notify: !!(state.zigbeeNotify && state.zigbeeNotify[device.friendlyName]),
+        label: (state.zigbeeLabels && state.zigbeeLabels[device.friendlyName]) || null
       };
     })
     .sort((a, b) => String(a.friendlyName || "").localeCompare(String(b.friendlyName || ""), "ru"));
@@ -2795,6 +2796,68 @@ app.post("/api/zigbee/devices/:friendlyName/notify", (req, res) => {
   else delete state.zigbeeNotify[friendlyName];
   saveState();
   res.json({ ok: true, friendlyName, enabled: !!state.zigbeeNotify[friendlyName] });
+});
+
+// Пользовательская подпись устройства (например «Комната») — общая для всех клиентов.
+app.post("/api/zigbee/devices/:friendlyName/label", (req, res) => {
+  const friendlyName = decodeURIComponent(req.params.friendlyName || "");
+  if (!friendlyName) return res.status(400).json({ ok: false, error: "friendlyName is required" });
+  if (!state.zigbeeLabels || typeof state.zigbeeLabels !== "object") state.zigbeeLabels = {};
+  const label = String((req.body && req.body.label) || "").trim().slice(0, 64);
+  if (label) state.zigbeeLabels[friendlyName] = label;
+  else delete state.zigbeeLabels[friendlyName];
+  saveState();
+  res.json({ ok: true, friendlyName, label: state.zigbeeLabels[friendlyName] || null });
+});
+
+// ===== Лампы блока «Освещение» (общие для всех клиентов) =====
+// Каждая лампа: { id, name, kind: "zigbee"|"rf", friendlyName? , rfTag?, rfCode? }.
+// Дефолт повторяет прежние захардкоженные виджеты + «Комната» на Zigbee-реле.
+const DEFAULT_LIGHT_LAMPS = [
+  { id: "prihozhaya", name: "Прихожая", kind: "rf", rfTag: "prihozhaya", rfCode: 11868689 },
+  { id: "holl", name: "Зал", kind: "rf", rfTag: "holl", rfCode: 11868689 },
+  { id: "kitchen", name: "Кухня", kind: "rf", rfTag: "kitchen", rfCode: 11868689 },
+  { id: "bath", name: "Ванная", kind: "rf", rfTag: "bath", rfCode: 11868689 },
+  { id: "garderob", name: "Гардероб", kind: "rf", rfTag: "garderob", rfCode: 11868692 },
+  { id: "room", name: "Комната", kind: "zigbee", friendlyName: "0xa4c138738e1c25c0" },
+];
+
+function sanitizeLightLamp(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = String(raw.id || "").trim().slice(0, 40);
+  const name = String(raw.name || "").trim().slice(0, 64);
+  const kind = raw.kind === "rf" ? "rf" : "zigbee";
+  if (!id || !name) return null;
+  if (kind === "zigbee") {
+    const friendlyName = String(raw.friendlyName || "").trim().slice(0, 80);
+    if (!friendlyName) return null;
+    return { id, name, kind, friendlyName };
+  }
+  const rfTag = String(raw.rfTag || "").trim().slice(0, 40);
+  const rfCode = Number(raw.rfCode);
+  if (!rfTag || !Number.isFinite(rfCode)) return null;
+  return { id, name, kind, rfTag, rfCode };
+}
+
+app.get("/api/light-lamps", (req, res) => {
+  if (!Array.isArray(state.lightLamps)) {
+    state.lightLamps = DEFAULT_LIGHT_LAMPS.map(l => ({ ...l }));
+    saveState();
+  }
+  res.json({ ok: true, lamps: state.lightLamps });
+});
+
+app.put("/api/light-lamps", (req, res) => {
+  const raw = req.body?.lamps;
+  if (!Array.isArray(raw)) return res.status(400).json({ ok: false, error: "Ожидается массив lamps" });
+  if (raw.length > 50) return res.status(400).json({ ok: false, error: "Слишком много ламп (максимум 50)" });
+  const lamps = raw.map(sanitizeLightLamp).filter(Boolean);
+  if (lamps.length !== raw.length) return res.status(400).json({ ok: false, error: "Некорректная лампа в списке (нужны id, name и привязка)" });
+  const ids = new Set(lamps.map(l => l.id));
+  if (ids.size !== lamps.length) return res.status(400).json({ ok: false, error: "Дублируются id ламп" });
+  state.lightLamps = lamps;
+  saveState();
+  res.json({ ok: true, lamps });
 });
 
 // ===== Привязки карточек "Водоснабжение" (общие для всех клиентов) =====
