@@ -496,11 +496,10 @@ async function sendTelegramMessage(text, { force = false } = {}) {
   return data;
 }
 
+const telegramMessages = require("./telegram-messages");
+
 function formatNotificationForTelegram(note) {
-  const icon = note.priority === "critical" ? "🚨" : note.priority === "warning" ? "⚠️" : "ℹ️";
-  const title = String(note.title || "Уведомление").replace(/[<>]/g, "");
-  const text = String(note.text || "").replace(/[<>]/g, "");
-  return `${icon} <b>${title}</b>\n${text}\n\nПриоритет: ${note.priority}\nИсточник: ${note.source || "system"}\nВремя: ${new Date(note.createdAt || Date.now()).toLocaleString("ru-RU")}`;
+  return telegramMessages.notification(note, state, valveStatus);
 }
 
 function notifyTelegramForNotification(note) {
@@ -819,7 +818,7 @@ function applySensorState(sensor, status, payload = {}) {
         priority: "info",
         source: sensor.deviceId || sensor.id,
         sticky: false,
-        payload: { sensorId: sensor.id, maintenanceActive: true }
+        payload: { sensorId: sensor.id, reading: status, maintenanceActive: true }
       });
     } else {
       createNotification({
@@ -828,7 +827,7 @@ function applySensorState(sensor, status, payload = {}) {
         priority: sensor.resettable ? "critical" : "warning",
         source: sensor.deviceId || sensor.id,
         sticky: true,
-        payload: { sensorId: sensor.id }
+        payload: { sensorId: sensor.id, reading: status }
       });
     }
   }
@@ -839,7 +838,7 @@ function applySensorState(sensor, status, payload = {}) {
       text: `${sensor.location || sensor.name}: состояние вернулось в норму`,
       priority: "info",
       source: sensor.deviceId || sensor.id,
-      payload: { sensorId: sensor.id }
+      payload: { sensorId: sensor.id, reading: status }
     });
   }
 
@@ -1847,34 +1846,6 @@ const ZIGBEE_NOISY_KEYS = new Set([
   "temperature", "humidity", "update", "update_available", "last_seen", "elapsed", "illuminance", "illuminance_lux"
 ]);
 
-const ZIGBEE_NOTIFY_LABELS = {
-  state: "Состояние", contact: "Контакт", water_leak: "Протечка", occupancy: "Движение",
-  smoke: "Дым", gas: "Газ", tamper: "Вскрытие", action: "Действие", lock_state: "Замок",
-  alarm: "Тревога", presence: "Присутствие", vibration: "Вибрация", carbon_monoxide: "Угарный газ"
-};
-
-function describeZigbeeValue(key, value) {
-  switch (key) {
-    case "contact": return value ? "закрыто" : "ОТКРЫТО";
-    case "water_leak": return value ? "⚠ ПРОТЕЧКА" : "сухо";
-    case "smoke": return value ? "⚠ ЗАДЫМЛЕНИЕ" : "норма";
-    case "gas": return value ? "⚠ УТЕЧКА ГАЗА" : "норма";
-    case "carbon_monoxide": return value ? "⚠ УГАРНЫЙ ГАЗ" : "норма";
-    case "occupancy": case "presence": return value ? "есть" : "нет";
-    case "tamper": return value ? "⚠ вскрытие" : "ок";
-    case "vibration": return value ? "⚠ вибрация" : "ок";
-    case "state": {
-      const s = String(value).toLowerCase();
-      if (["on", "open", "opened", "true"].includes(s)) return "включено/открыто";
-      if (["off", "close", "closed", "false"].includes(s)) return "выключено/закрыто";
-      return String(value);
-    }
-    default:
-      if (typeof value === "boolean") return value ? "да" : "нет";
-      return String(value);
-  }
-}
-
 // Оповещение в Telegram о смене состояния подписанного устройства.
 function handleZigbeeNotify(friendlyName, before, payload) {
   if (!state.zigbeeNotify || !state.zigbeeNotify[friendlyName]) return;
@@ -1885,13 +1856,10 @@ function handleZigbeeNotify(friendlyName, before, payload) {
     const prev = before ? before[key] : undefined;
     if (prev === undefined) continue; // не оповещаем о самом первом значении
     if (JSON.stringify(prev) === JSON.stringify(value)) continue;
-    changes.push(`${ZIGBEE_NOTIFY_LABELS[key] || key}: ${describeZigbeeValue(key, value)}`);
+    changes.push([key, value]);
   }
   if (!changes.length) return;
-  const z = ensureZigbeeState();
-  const dev = z.devices?.[friendlyName];
-  const name = String(dev?.definition?.description ? `${dev.definition.description} (${friendlyName})` : friendlyName).replace(/[<>]/g, "");
-  const text = `🔔 <b>${name}</b>\nСмена состояния:\n${changes.join("\n").replace(/[<>]/g, "")}\nВремя: ${new Date().toLocaleString("ru-RU")}`;
+  const text = telegramMessages.zigbee(state, friendlyName, changes);
   sendTelegramMessage(text, { force: true }).catch((e) => console.warn("Zigbee notify Telegram:", e.message));
 }
 
@@ -2260,7 +2228,7 @@ app.put("/api/settings/telegram", (req, res) => {
 
 app.post("/api/settings/telegram/test", async (req, res) => {
   try {
-    const result = await sendTelegramMessage("✅ Тестовое сообщение от умного дома NanoPi", { force: true });
+    const result = await sendTelegramMessage(telegramMessages.testMessage(), { force: true });
     if (result && result.skipped) {
       const msg = "Не заданы Bot Token или Chat ID";
       state.settings.telegram.lastError = msg;

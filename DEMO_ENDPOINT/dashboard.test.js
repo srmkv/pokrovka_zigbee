@@ -14,6 +14,7 @@ function setup(t) {
   const mqtt = new EventEmitter();
   mqtt.connected = true;
   const published = [];
+  const messages = [];
   mqtt.publish = (topic, body, options, cb) => {
     published.push([topic, body]);
     cb();
@@ -36,7 +37,11 @@ function setup(t) {
     clearTimeout,
     require(key) {
       if (key === "node-fetch")
-        return async () => {
+        return async (url, options) => {
+          if (url.startsWith("https://api.telegram.org/")) {
+            messages.push(JSON.parse(options.body));
+            return { ok: true, json: async () => ({ ok: true }) };
+          }
           throw Error("offline");
         };
       if (key === "express") return express;
@@ -63,7 +68,7 @@ function setup(t) {
   );
   send("v/availability", { state: "online" }, true);
   send("p/availability", { state: "offline" }, true);
-  return { state, send, published, ctx, routes };
+  return { state, send, published, ctx, routes, messages };
 }
 
 test("no dry reading without a recent report, and reset alone cannot clear a leak", (t) => {
@@ -147,4 +152,103 @@ test("public panel omits private settings and acknowledgements only affect liste
   routes.get("post/api/notifications/ack-visible")({ body: { ids: ["1"] } }, res);
   assert.equal(out.acknowledged.length, 1);
   assert.ok(!state.notifications[1].acknowledgedAt);
+});
+
+function telegramSetup(t) {
+  const bundle = setup(t);
+  const { state } = bundle;
+  state.settings.telegram = {
+    enabled: true,
+    botToken: "test",
+    chatId: "local",
+    sendCritical: true,
+    sendWarning: true,
+    sendInfo: true,
+  };
+  state.waterValves = { "bath-hot": { friendlyName: "v", label: "Горячая" } };
+  state.zigbeeNotify = { v: true };
+  return bundle;
+}
+
+test("Telegram describes a valve change once and ignores radio measurements", (t) => {
+  const { send, messages } = telegramSetup(t);
+  send("v", { state: "OFF" });
+  send("v", { state: "ON", linkquality: 79 });
+  send("v", { state: "ON", linkquality: 78 });
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].parse_mode, "HTML");
+  assert.match(messages[0].text, /Ванная · Кран горячей воды открыт/);
+  assert.doesNotMatch(messages[0].text, /ON|TS0001|linkquality|zigbee:|Приоритет/);
+  send("v", { state: "OFF" });
+  assert.match(messages[1].text, /Кран горячей воды закрыт/);
+});
+
+test("disconnection is never a valve movement, restored connectivity alone is not a position", (t) => {
+  const { ctx, send, messages } = telegramSetup(t);
+  ctx.reconcileDeviceStates();
+  send("v/availability", { state: "offline" });
+  ctx.reconcileDeviceStates();
+  send("v/availability", { state: "online" });
+  ctx.reconcileDeviceStates();
+  assert.equal(messages.length, 2);
+  assert.match(messages[0].text, /Кран горячей воды не отвечает/);
+  assert.match(messages[1].text, /снова на связи/);
+  assert.match(messages[1].text, /Положение крана пока неизвестно/);
+  assert.doesNotMatch(messages[0].text + messages[1].text, /heartbeat|открыт|закрыт|offline|online/);
+});
+
+test("Telegram leak, dry and maintenance messages distinguish readings and escape user labels", (t) => {
+  const { ctx, state, messages } = telegramSetup(t);
+  const sensor = { id: "test", name: "Кухня <1> & 2", deviceId: "sensor1", isActive: true };
+  state.sensorRegistry = [sensor];
+  ctx.applySensorState(sensor, "leak");
+  ctx.applySensorState(sensor, "dry");
+  assert.match(messages[0].text, /обнаружил воду/);
+  assert.match(messages[0].text, /Кухня &lt;1&gt; &amp; 2/);
+  assert.match(messages[1].text, /больше не обнаруживает воду/);
+  state.sensorStates.test.maintenanceUntil = new Date(Date.now() + 60000).toISOString();
+  ctx.applySensorState(sensor, "leak");
+  assert.match(messages[2].text, /обслуживания/);
+});
+
+test("Telegram shows the result of the run and explains failed steps without false success", async (t) => {
+  const { ctx, state, messages, send } = telegramSetup(t);
+  send("v/availability", { state: "offline" });
+  state.scenarios.items = [
+    {
+      id: "s",
+      name: "Ушёл из дома",
+      actions: { valves: "close", led: "off", floor: { bath: { on: false, temp: 20 } } },
+    },
+  ];
+  await ctx.applyScenario("s", "alice");
+  const text = messages[0].text;
+  assert.match(text, /выполнен частично/);
+  assert.match(text, /Закрытие не подтверждено/);
+  assert.match(text, /контроллер освещения не ответил/);
+  assert.match(text, /через Алису/);
+  assert.doesNotMatch(text, /вода перекрыта|Arduino|warning|alice/);
+});
+
+test("Moscow time and user notification settings are respected", (t) => {
+  const { ctx, state, messages } = telegramSetup(t);
+  const n = { priority: "warning", title: "Проверка", source: "internal", createdAt: "2026-12-23T22:15:00Z" };
+  assert.match(ctx.formatNotificationForTelegram(n), /24 декабря.*01:15 МСК/);
+  state.settings.telegram.sendWarning = false;
+  ctx.notifyTelegramForNotification(n);
+  assert.equal(messages.length, 0);
+});
+
+test("Telegram names the unavailable sensor, not just its room or Zigbee address", () => {
+  const { notification } = require("./telegram-messages");
+  const id = "0x0011223344556677";
+  const state = {
+    sensorRegistry: [{ deviceId: "sensor1", type: "leak", name: "Ванная", location: "Ванная" }],
+    zigbee: { devices: { [id]: { modelId: "TS0205" } } },
+  };
+  const lost = (deviceId) => notification({ source: deviceId, payload: { deviceId, status: "offline" } }, state);
+  const smoke = lost("zigbee:" + id);
+  assert.match(smoke, /Датчик дыма не отвечает/);
+  assert.doesNotMatch(smoke, /0x|heartbeat|offline/);
+  assert.match(lost("sensor1"), /Ванная · Датчик протечки не отвечает/);
 });
