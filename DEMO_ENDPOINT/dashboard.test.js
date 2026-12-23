@@ -252,3 +252,108 @@ test("Telegram names the unavailable sensor, not just its room or Zigbee address
   assert.doesNotMatch(smoke, /0x|heartbeat|offline/);
   assert.match(lost("sensor1"), /Ванная · Датчик протечки не отвечает/);
 });
+
+const valveAddress = "0x0011223344556677";
+function setupRemoval(t) {
+  const bundle = telegramSetup(t);
+  const { routes, send } = bundle;
+  const coordinator = { friendly_name: "hub", type: "Coordinator", ieee_address: "0x0011223344556600" };
+  const valve = { friendly_name: "v", type: "Router", ieee_address: valveAddress };
+  send("bridge/devices", [coordinator, valve]);
+  const remove = async (friendlyName = "v", ieeeAddress = valveAddress, remoteAddress = "192.168.1.5", realIp) => {
+    const res = {
+      code: 200,
+      status(code) {
+        this.code = code;
+        return this;
+      },
+      json(body) {
+        this.body = body;
+      },
+    };
+    const req = { params: { friendlyName }, body: { ieeeAddress }, socket: { remoteAddress }, headers: { "x-real-ip": realIp } };
+    await routes.get("delete/api/zigbee/devices/:friendlyName")(req, res);
+    return res;
+  };
+  return { ...bundle, remove, coordinator, valve };
+}
+
+test("removal excludes the coordinator and stale cards and needs a working bridge", async (t) => {
+  const { remove, send, published, coordinator } = setupRemoval(t);
+  assert.equal((await remove("hub", coordinator.ieee_address)).code, 403);
+  assert.equal((await remove("p")).code, 404);
+  assert.equal((await remove("v", null)).code, 409);
+  assert.equal((await remove("v", coordinator.ieee_address)).code, 409);
+  send("bridge/state", { state: "offline" });
+  assert.equal((await remove()).code, 503);
+  assert.equal(published.length, 0);
+});
+
+test("Zigbee removal waits for the matching response and inventory and keeps user bindings", async (t) => {
+  const { remove, send, published, ctx, coordinator, state, messages } = setupRemoval(t);
+  state.deviceLinks = [{ source: { friendlyName: "v" }, target: { friendlyName: "p" } }];
+  send("v", { state: "ON" });
+  const device = ctx.zigbeeStatusResponse().devices.find((d) => d.friendlyName === "v");
+  assert.match(device.bindings.join(" "), /Горячая.*связки.*Telegram/);
+  const pending = remove();
+  assert.equal((await remove()).code, 409);
+  await assert.rejects(ctx.setValve("v", "OFF"), /удаление/);
+  assert.equal(published.length, 1);
+  const [topic, body] = published[0];
+  const command = JSON.parse(body);
+  assert.equal(topic, "zigbee2mqtt/bridge/request/device/remove");
+  assert.ok(command.transaction);
+  assert.deepEqual(command, { id: valveAddress, transaction: command.transaction, force: false, block: false });
+  send("bridge/response/device/remove", { status: "error", transaction: "other" });
+  send("bridge/devices", [coordinator]);
+  assert.ok(state.zigbee.devices.v);
+  send("bridge/response/device/remove", { status: "ok", transaction: command.transaction, data: command });
+  assert.equal((await pending).body.ok, true);
+  assert.equal(state.zigbee.devices.v, undefined);
+  assert.equal(state.zigbee.values.v, undefined);
+  assert.equal(ctx.zigbeeStatusResponse().devicesCount, 0);
+  assert.equal(state.waterValves["bath-hot"].friendlyName, "v");
+  assert.equal(state.zigbeeNotify.v, true);
+  assert.equal(state.deviceLinks.length, 1);
+  assert.equal(messages.length, 0);
+});
+
+test("a refusal, stale inventory or mismatched address cannot confirm removal", async (t) => {
+  const { remove, send, published, state, coordinator, valve } = setupRemoval(t);
+  const reply = (status, id = valveAddress) => {
+    const { transaction } = JSON.parse(published[published.length - 1][1]);
+    send("bridge/response/device/remove", { status, transaction, data: { id } });
+  };
+  const refused = remove();
+  reply("error");
+  assert.equal((await refused).code, 502);
+  const stale = remove();
+  reply("ok");
+  send("bridge/devices", [coordinator, { ...valve, friendly_name: "renamed" }]);
+  assert.equal((await stale).code, 504);
+  send("bridge/devices", [coordinator, valve]);
+  const wrong = remove();
+  reply("ok", coordinator.ieee_address);
+  send("bridge/devices", [coordinator]);
+  assert.equal((await wrong).code, 504);
+  assert.ok(state.zigbee.devices.v);
+  assert.equal(published.length, 3);
+});
+
+test("a device can leave the list after the bridge replies", async (t) => {
+  const { remove, send, published, coordinator } = setupRemoval(t);
+  const pending = remove();
+  const data = JSON.parse(published[0][1]);
+  send("bridge/response/device/remove", { status: "ok", transaction: data.transaction, data });
+  send("bridge/devices", [coordinator]);
+  assert.equal((await pending).code, 200);
+});
+
+test("only local clients and private clients via the local proxy can remove devices", async (t) => {
+  const { remove, published } = setupRemoval(t);
+  assert.equal((await remove("v", valveAddress, "127.0.0.1", "203.0.113.12")).code, 403);
+  assert.equal((await remove("v", valveAddress, "203.0.113.12", "192.168.1.3")).code, 403);
+  assert.equal((await remove("hub", valveAddress, "::1", "2001:db8::1")).code, 403);
+  assert.equal((await remove("p", valveAddress, "::ffff:127.0.0.1", "10.1.8.2")).code, 404);
+  assert.equal(published.length, 0);
+});

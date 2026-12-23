@@ -71,6 +71,7 @@ type ZigbeeDevice = {
   };
   state?: Record<string, unknown>;
   notify?: boolean;
+  bindings?: string[];
   label?: string | null;
 };
 
@@ -1072,9 +1073,22 @@ function ImportantStateGrid({ device, profile }: { device: ZigbeeDevice; profile
   );
 }
 
-function ZigbeeDeviceCard({ device, advanced, onCommand, onSetNotify, onSetLabel }: { device: ZigbeeDevice; advanced: boolean; onCommand: (friendlyName: string, payload: Record<string, unknown>) => Promise<void>; onSetNotify: (friendlyName: string, enabled: boolean) => Promise<void>; onSetLabel: (friendlyName: string, label: string) => Promise<void> }) {
+function ZigbeeDeviceCard({
+  device, advanced, onCommand, onSetNotify, onSetLabel, onRemove, removing, bridgeReady,
+}: {
+  device: ZigbeeDevice;
+  advanced: boolean;
+  onCommand: (friendlyName: string, payload: Record<string, unknown>) => Promise<void>;
+  onSetNotify: (friendlyName: string, enabled: boolean) => Promise<void>;
+  onSetLabel: (friendlyName: string, label: string) => Promise<void>;
+  onRemove: (device: ZigbeeDevice) => Promise<void>;
+  removing: string | null;
+  bridgeReady: boolean;
+}) {
   const [raw, setRaw] = useState("{}");
-  const [busy, setBusy] = useState(false);
+  const [sending, setBusy] = useState(false);
+  const deleting = removing === device.ieeeAddress;
+  const busy = sending || deleting;
   const [rawError, setRawError] = useState<string | null>(null);
   const [editingLabel, setEditingLabel] = useState(false);
   const [labelDraft, setLabelDraft] = useState("");
@@ -1082,7 +1096,7 @@ function ZigbeeDeviceCard({ device, advanced, onCommand, onSetNotify, onSetLabel
   const status = device.effectiveStatus || device.availability || "unknown";
   const online = status === "online";
   const profile = inferDeviceProfile(device);
-  const isCoordinator = device.friendlyName === "Coordinator" || profile.kind === "coordinator";
+  const isCoordinator = device.type === "Coordinator" || device.friendlyName === "Coordinator" || profile.kind === "coordinator";
   const readOnly = isCoordinator || profile.kind === "sensor" || profile.kind === "button" || profile.kind === "switch";
   const bat = batteryChip(state);
   const secondaryControl =
@@ -1205,7 +1219,25 @@ function ZigbeeDeviceCard({ device, advanced, onCommand, onSetNotify, onSetLabel
 
       {advanced && !isCoordinator && (
         <div className="mt-3 space-y-3 rounded-xl border border-[#2a2b46] bg-[#111322] p-3">
-          <div className="text-xs font-semibold uppercase tracking-wide text-gray-500">Расширенный режим</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">Расширенный режим</div>
+            <button
+              type="button"
+              disabled={busy || !!removing || !bridgeReady || !device.ieeeAddress}
+              onClick={() => onRemove(device)}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-red-400/40 bg-red-500/10 px-3 py-2 text-sm font-medium text-red-200 hover:bg-red-500/20 disabled:opacity-50"
+            >
+              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 6h18M9 6V3h6v3m-10 0 1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7" />
+              </svg>
+              {deleting ? "Удаляем…" : "Удалить устройство"}
+            </button>
+          </div>
+          {(!bridgeReady || !device.ieeeAddress) && (
+            <p className="text-xs text-amber-200">
+              {bridgeReady ? "Для удаления нужен адрес устройства." : "Удаление недоступно, пока нет связи со шлюзом."}
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-2 text-xs text-gray-300">
             <div className="rounded-xl bg-[#181825] p-2"><span className="text-gray-500">Модель</span><br />{device.modelId || device.definition?.model || "—"}</div>
             <div className="rounded-xl bg-[#181825] p-2"><span className="text-gray-500">Производитель</span><br />{device.manufacturer || device.definition?.vendor || "—"}</div>
@@ -1588,7 +1620,8 @@ export const DeviceLinksPanel: React.FC = () => {
 };
 
 const ZigbeePanel: React.FC = () => {
-  const { showAlert } = useUiPopup();
+  const { showAlert, confirm } = useUiPopup();
+  const [removing, setRemoving] = useState<string | null>(null);
   const [status, setStatus] = useState<ZigbeeStatus>(emptyStatus);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -1674,6 +1707,46 @@ const ZigbeePanel: React.FC = () => {
     await load(true);
   }
 
+  async function removeDevice(device: ZigbeeDevice) {
+    const { friendlyName, ieeeAddress, bindings = [] } = device;
+    if (!advanced || removing || !ieeeAddress || device.type === "Coordinator") return;
+    const label = deviceShortLabel(device);
+    const approved = await confirm({
+      tone: "error",
+      title: "Удалить устройство из Zigbee?",
+      message: [
+        `«${label}» · ${ieeeAddress}`,
+        bindings.length ? `Перестанут работать привязки — ${bindings.join(", ")}.` : "",
+        "Устройство исчезнет из панели. Для возврата потребуется повторное сопряжение. Настройки и привязки в панели сохранятся.",
+      ].filter(Boolean).join("\n\n"),
+      confirmLabel: "Удалить",
+    });
+    if (!approved) return;
+    setRemoving(ieeeAddress);
+    try {
+      const response = await fetch(`${API_BASE}/zigbee/devices/${encodeURIComponent(friendlyName)}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ieeeAddress }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const result = await response.json();
+      if (result?.ok !== true) throw new Error("Шлюз не подтвердил удаление. Проверьте список устройств.");
+      showAlert({ tone: "info", title: "Устройство удалено", message: `«${label}» удалено из сети Zigbee.` });
+    } catch (error: unknown) {
+      showAlert({
+        tone: "error",
+        title: "Удаление не подтверждено",
+        message: error instanceof Error && !(error instanceof TypeError)
+          ? error.message
+          : "Нет ответа от сервера. Проверьте список устройств перед повторной попыткой.",
+      });
+    } finally {
+      await load(true);
+      setRemoving(null);
+    }
+  }
+
   async function setLabel(friendlyName: string, label: string) {
     const response = await fetch(`${API_BASE}/zigbee/devices/${encodeURIComponent(friendlyName)}/label`, {
       method: "POST",
@@ -1745,7 +1818,7 @@ const ZigbeePanel: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-panel p-3">
         <div className="min-w-0">
           <div className="text-lg font-bold text-gray-100">Устройства Zigbee</div>
-          <div className="text-xs text-gray-400">Карточка появляется автоматически: имя, статус и управление. Команды JSON и техника — в расширенном режиме.</div>
+          <div className="text-xs text-gray-400">Для удаления устройства или отправки JSON-команды включите расширенный режим.</div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <button
@@ -1753,7 +1826,7 @@ const ZigbeePanel: React.FC = () => {
             role="switch"
             aria-checked={advanced}
             onClick={() => setAdvanced((v) => !v)}
-            title="Показать модели, адреса и JSON-команды"
+            title="Показать модели, адреса, JSON-команды и удаление устройств"
             className="flex items-center gap-2 rounded-xl border border-[#2a2b46] bg-[#111322] px-3 py-2 text-sm text-gray-200 hover:bg-[#1b1d31]"
           >
             <span className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${advanced ? "bg-blue-600" : "bg-[#2a2b46]"}`}>
@@ -1776,7 +1849,19 @@ const ZigbeePanel: React.FC = () => {
         <div className="rounded-2xl border border-[#2a2b46] bg-[#131522] p-5 text-gray-400">Устройств пока нет. Открой pairing и добавь первое Zigbee-устройство.</div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {filteredDevices.map((device) => <ZigbeeDeviceCard key={device.friendlyName} device={device} advanced={advanced} onCommand={sendCommand} onSetNotify={setNotify} onSetLabel={setLabel} />)}
+          {filteredDevices.map((device) => (
+            <ZigbeeDeviceCard
+              key={device.friendlyName}
+              device={device}
+              advanced={advanced}
+              onCommand={sendCommand}
+              onSetNotify={setNotify}
+              onSetLabel={setLabel}
+              onRemove={removeDevice}
+              removing={removing}
+              bridgeReady={status.mqttConnected && status.bridgeState === "online"}
+            />
+          ))}
         </div>
       )}
     </div>

@@ -77,12 +77,19 @@ export const UiPopupProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       {confirmPayload && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 px-4">
-          <div className={`w-full max-w-md rounded-2xl border bg-[#16182a] p-6 shadow-2xl ${toneStyle[confirmPayload.tone || "warning"]}`}>
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={confirmPayload.title}
+            onKeyDown={(e) => { if (e.key === "Escape") closeConfirm(false); }}
+            className={`min-w-0 w-full max-w-md break-words rounded-2xl border bg-[#16182a] p-6 shadow-2xl ${toneStyle[confirmPayload.tone || "warning"]}`}
+          >
             <div className="text-xl font-semibold text-gray-100">{confirmPayload.title}</div>
             <div className="mt-3 whitespace-pre-line max-h-[50vh] overflow-auto text-sm leading-6 text-gray-300">{confirmPayload.message}</div>
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
                 type="button"
+                autoFocus
                 onClick={() => closeConfirm(false)}
                 className="rounded-lg border border-[#2a2b46] px-4 py-2 text-sm text-gray-200"
               >
@@ -91,7 +98,7 @@ export const UiPopupProvider: React.FC<{ children: React.ReactNode }> = ({ child
               <button
                 type="button"
                 onClick={() => closeConfirm(true)}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-500"
+                className={`rounded-lg px-4 py-2 text-sm font-medium text-white transition ${confirmPayload.tone === "error" ? "bg-red-700 hover:bg-red-600" : "bg-blue-600 hover:bg-blue-500"}`}
               >
                 {confirmPayload.confirmLabel || "Подтвердить"}
               </button>

@@ -640,6 +640,7 @@ function updateLeakTimes() {
 let inventory = null;
 const liveValveReports = new Map();
 const valveRequests = new Map();
+let pendingRemoval = null;
 function registeredDevices() {
   return Object.values(state.devices || {}).filter(d =>
     !d.id.startsWith("zigbee:") || inventory?.has(d.id.slice(7)));
@@ -1725,6 +1726,7 @@ function handleZigbeeBridgeTopic(relativeTopic, payload) {
       entry.timeoutMs = ZIGBEE_DEVICE_TIMEOUT_MS;
     }
     inventory = names;
+    checkRemoval();
     for (const name of liveValveReports.keys()) if (!names.has(name)) liveValveReports.delete(name);
     z.lastSeenAt = nowIso();
     return;
@@ -1763,6 +1765,7 @@ function handleZigbeeBridgeTopic(relativeTopic, payload) {
   }
 
   if (relativeTopic.startsWith("bridge/response/")) {
+    if (relativeTopic === "bridge/response/device/remove") checkRemoval(payload);
     z.responses.unshift({ topic: relativeTopic, payload, createdAt: nowIso() });
     z.responses = z.responses.slice(0, 20);
     if (payload?.status === "error") z.lastError = payload.error || "Zigbee2MQTT response error";
@@ -2083,6 +2086,7 @@ function safetyStatus() {
 }
 
 function setValve(name, value) {
+  if (pendingRemoval?.name === name) return Promise.reject(new Error("Идёт удаление крана из Zigbee"));
   if (!valveStatus(name).online) return Promise.reject(new Error("Кран вне сети"));
   if (valveRequests.has(name)) return Promise.reject(new Error("Кран уже выполняет команду"));
   const v = resolveTargetStateValues(name);
@@ -2104,6 +2108,60 @@ function setValve(name, value) {
   });
 }
 
+function deviceBindings(name) {
+  const bindings = [];
+  for (const valve of Object.values(state.waterValves || {})) {
+    if (valve?.friendlyName === name) bindings.push("кран «" + (valve.label || "Вода") + "»");
+  }
+  for (const lamp of state.lightLamps || []) {
+    if (lamp.kind === "zigbee" && lamp.friendlyName === name) bindings.push("свет «" + lamp.name + "»");
+  }
+  for (const remote of state.irRemotes || []) {
+    if (remote.blaster === name) bindings.push("пульт «" + remote.name + "»");
+  }
+  const links = (state.deviceLinks || []).filter(link =>
+    link.source?.friendlyName === name || link.target?.friendlyName === name);
+  if (links.length) bindings.push("связки устройств (" + links.length + ")");
+  if (state.zigbeeNotify?.[name]) bindings.push("уведомления в Telegram");
+  return bindings;
+}
+
+// MQTT publication alone does not confirm removal. The bridge sends both a
+// transaction response and a new inventory. Accept them in either order.
+function checkRemoval(response) {
+  const request = pendingRemoval;
+  if (!request) return;
+  if (response) {
+    if (response.transaction !== request.transaction) return;
+    if (response.status !== "ok") {
+      return request.finish(502, "Шлюз не смог удалить устройство. Проверьте питание и связь. Если датчик спит, разбудите его и повторите попытку.");
+    }
+    if (response.data?.id !== request.id) return;
+    request.accepted = true;
+  }
+  if (!request.accepted || !inventory || inventory.has(request.name)) return;
+  if ([...inventory].some(name => state.zigbee.devices[name]?.ieeeAddress === request.id)) return;
+  request.finish(200);
+}
+
+function removeZigbeeDevice(name, id) {
+  return new Promise(resolve => {
+    const transaction = nextId("z2m_remove");
+    const finish = (status, error) => {
+      if (pendingRemoval?.transaction !== transaction) return;
+      clearTimeout(timer);
+      pendingRemoval = null;
+      resolve({status, error});
+    };
+    const timer = setTimeout(() => finish(504, "Шлюз не подтвердил удаление за 30 секунд. Проверьте список устройств перед повторной попыткой."), 30000);
+    pendingRemoval = { name, id, transaction, finish };
+    const failed = () => finish(502, "Не удалось передать запрос на шлюз Zigbee.");
+    try {
+      zigbeePublish("bridge/request/device/remove", { id, transaction, force: false, block: false }).catch(failed);
+    } catch { failed(); }
+  });
+}
+
 function zigbeeStatusResponse() {
   const z = ensureZigbeeState();
   const devices = Object.values(z.devices || {})
@@ -2121,6 +2179,7 @@ function zigbeeStatusResponse() {
         controls: zigbeeDeviceControls(device, values),
         effectiveStatus,
         valve,
+        bindings: deviceBindings(device.friendlyName),
         notify: !!(state.zigbeeNotify && state.zigbeeNotify[device.friendlyName]),
         label: (state.zigbeeLabels && state.zigbeeLabels[device.friendlyName]) || null
       };
@@ -2810,6 +2869,49 @@ app.post("/api/zigbee/bridge/health-check", async (req, res) => {
   }
 });
 
+
+// The panel has no separate administrator login. For this destructive operation
+// only trust X-Real-IP from the local nginx, which overwrites it with $remote_addr.
+function localRemovalRequest(req) {
+  const net = require("node:net");
+  const peer = (req.socket?.remoteAddress || "").replace(/^::ffff:/i, "");
+  const forwarded = (peer === "127.0.0.1" || peer === "::1") && req.headers?.["x-real-ip"];
+  const address = String(forwarded || peer).replace(/^::ffff:/i, "");
+  if (net.isIPv4(address)) return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(address);
+  return net.isIPv6(address) && (address === "::1" || /^f[cd]/i.test(address));
+}
+
+app.delete("/api/zigbee/devices/:friendlyName", async (req, res) => {
+  // Express has already decoded the route parameter. Match the physical address
+  // shown in the confirmation in case a friendly name was reassigned.
+  const name = req.params.friendlyName;
+  const device = state.zigbee.devices[name];
+  const id = device?.ieeeAddress;
+  const fail = (status, error) => res.status(status).json({ ok: false, error });
+  if (!localRemovalRequest(req)) return fail(403, "Для удаления подключитесь к домашней сети или домашнему VPN.");
+  if (device?.type === "Coordinator" || name === "Coordinator") return fail(403, "Координатор сети удалить нельзя.");
+  if (!zigbeeClient?.connected || state.zigbee.bridgeState !== "online" || !inventory) {
+    return fail(503, "Нет связи со шлюзом Zigbee.");
+  }
+  if (!device || !inventory.has(name)) return fail(404, "Устройства уже нет в сети Zigbee. Обновите список.");
+  if (!/^0x[0-9a-f]{16}$/i.test(id) || req.body?.ieeeAddress !== id) {
+    return fail(409, "Адрес устройства изменился или не указан. Обновите список.");
+  }
+  if (pendingRemoval) return fail(409, "Дождитесь завершения предыдущего удаления.");
+  if (valveRequests.has(name)) return fail(409, "Кран выполняет команду. Дождитесь результата.");
+  const {status, error} = await removeZigbeeDevice(name, id);
+  if (error) return fail(status, error);
+
+  // Forget cached measurements only. Keep the user's configuration for re-pairing.
+  if (!inventory?.has(name) && state.zigbee.devices[name]?.ieeeAddress === id) {
+    delete state.zigbee.values[name];
+    delete state.zigbee.devices[name];
+    delete state.devices["zigbee:" + name];
+  }
+  logEvent({type: "zigbee", title: "Устройство удалено из Zigbee", text: state.zigbeeLabels?.[name] || name, source: "zigbee2mqtt"});
+  saveStateSoon();
+  res.json({ ok: true });
+});
 
 app.get("/api/zigbee/devices/:friendlyName/methods", (req, res) => {
   const friendlyName = decodeURIComponent(req.params.friendlyName || "");
